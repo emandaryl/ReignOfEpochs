@@ -367,19 +367,47 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
           world.addChild(fallback);
         }
 
-        // Layer the painted world_map.jpg valley artwork softly in the central heartland
+        // Layer crisp 2x2 stitched world quadrants (world_nw, world_ne, world_sw, world_se).
+        // If not yet present, fall back cleanly to 1:1 mirrored tiling of world_map.jpg (no ugly 4x zoom/blur!).
+        const half = worldPx / 2;
+        const quads: Array<{ url: string; x: number; y: number; flipX?: boolean; flipY?: boolean }> = [
+          { url: "/assets/world_nw.jpg", x: 0, y: 0 },
+          { url: "/assets/world_ne.jpg", x: half, y: 0 },
+          { url: "/assets/world_sw.jpg", x: 0, y: half },
+          { url: "/assets/world_se.jpg", x: half, y: half },
+        ];
         try {
-          const mapTex = await Assets.load<Texture>("/assets/world_map.jpg");
-          const region = new Sprite(mapTex);
-          region.alpha = 0.55;
-          const cover = Math.max(worldPx / mapTex.width, worldPx / mapTex.height);
-          region.width = mapTex.width * cover;
-          region.height = mapTex.height * cover;
-          region.x = (worldPx - region.width) / 2;
-          region.y = (worldPx - region.height) / 2;
-          world.addChild(region);
+          const loaded = await Promise.all(quads.map((q) => Assets.load<Texture>(q.url)));
+          loaded.forEach((tex, i) => {
+            const sp = new Sprite(tex);
+            sp.x = quads[i].x;
+            sp.y = quads[i].y;
+            sp.width = half;
+            sp.height = half;
+            world.addChild(sp);
+          });
         } catch {
-          // optional enhancement
+          try {
+            const mapTex = await Assets.load<Texture>("/assets/world_map.jpg");
+            // Crisp 2x2 mirrored tile mosaic so rivers/forests never stretch past native resolution
+            const tileW = worldPx / 4;
+            const tileH = worldPx / 4;
+            for (let ty = 0; ty < 4; ty++) {
+              for (let tx = 0; tx < 4; tx++) {
+                const sp = new Sprite(mapTex);
+                sp.width = tileW;
+                sp.height = tileH;
+                sp.anchor.set(0.5);
+                sp.x = tx * tileW + tileW / 2;
+                sp.y = ty * tileH + tileH / 2;
+                sp.scale.x = (tx % 2 === 1 ? -1 : 1) * Math.abs(sp.scale.x);
+                sp.scale.y = (ty % 2 === 1 ? -1 : 1) * Math.abs(sp.scale.y);
+                world.addChild(sp);
+              }
+            }
+          } catch {
+            // meadow tiling already underneath
+          }
         }
 
         // World border frame
