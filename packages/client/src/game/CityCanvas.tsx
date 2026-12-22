@@ -202,7 +202,7 @@ export default function CityCanvas({ city, selected, onSelect }: Props) {
 
         const world = new Container();
         const total = city.gridSize * TILE_SIZE;
-        const pad = 44;
+        const pad = 64;
         const fitScale = Math.max(
           0.45,
           Math.min(1, (host.clientWidth - pad * 2) / total, (host.clientHeight - pad * 2) / total)
