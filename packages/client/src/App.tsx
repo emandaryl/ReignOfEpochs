@@ -406,14 +406,14 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span>Reign of Epochs</span>
+          <span className="brand-title">Reign of Epochs</span>
           <span className="badge">{city.name}</span>
           <span className="badge">Score {fmt(city.score)}</span>
         </div>
         <div className="resource-bar">
           {resEntries.map((r) => (
             <div className="res-pill" key={r.label} title={r.cap ? `Cap: ${fmt(r.cap)}` : undefined}>
-              <span style={{ color: "var(--muted)" }}>{r.label}</span>
+              <span className="res-label">{r.label}</span>
               <strong>{fmt(r.val)}</strong>
               <span className={`rate ${r.rate < 0 ? "neg" : ""}`}>
                 {r.rate >= 0 ? "+" : ""}
@@ -668,10 +668,10 @@ export default function App() {
 
         {tab === "world" && (
           <section className="full-panel">
-            <div className="card">
+            <div className="card world-map-card">
               <div className="row-between">
-                <h3>World Map (Click a Dungeon or City)</h3>
-                <span className="badge">Blue = You · Red = AI · Purple = Player · ▲ = Dungeon</span>
+                <h3>Realm World Map</h3>
+                <span className="badge">Blue Keep = You · Red Keep = AI · Caves = Dungeons</span>
               </div>
               <WorldMapCanvas
                 snapshot={snapshot}
@@ -684,7 +684,7 @@ export default function App() {
                   const d = snapshot.dungeons.find((x) => x.id === worldTarget.id);
                   if (!d) return null;
                   return (
-                    <div className="row-between" style={{ paddingTop: 6 }}>
+                    <div className="row-between selected-banner" style={{ paddingTop: 8 }}>
                       <span style={{ fontSize: 13 }}>
                         Selected: <strong>{d.name}</strong> —{" "}
                         {Object.entries(d.garrison).map(([k, v]) => `${v} ${k}`).join(", ")}
@@ -702,7 +702,7 @@ export default function App() {
                 const c = snapshot.cities.find((x) => x.id === worldTarget.id);
                 if (!c) return null;
                 return (
-                  <div className="row-between" style={{ paddingTop: 6 }}>
+                  <div className="row-between selected-banner" style={{ paddingTop: 8 }}>
                     <span style={{ fontSize: 13 }}>
                       Selected: <strong>{c.name}</strong> ({c.ownerName}) · Score {fmt(c.score)} · Army {c.armySize}
                     </span>
