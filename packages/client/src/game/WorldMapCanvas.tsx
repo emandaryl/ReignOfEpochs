@@ -15,9 +15,9 @@ interface Props {
 }
 
 const TILE_PX = 64;
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 2.0;
-const DEFAULT_ZOOM = 0.65;
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 1.0;
+const DEFAULT_ZOOM = 0.6;
 const MINIMAP_SIZE = 156;
 
 const labelStyle = new TextStyle({
@@ -298,13 +298,15 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
     drawMinimap();
   }, [drawMinimap]);
 
-  const centerOnCity = useCallback((cityId?: string) => {
+  const centerOnCity = useCallback((cityId?: string, resetZoom?: number) => {
     const app = appRef.current;
     if (!app) return;
     const snap = snapshotRef.current;
     const target = snap.cities.find((c) => c.id === (cityId ?? myCityIdRef.current)) ?? snap.cities[0];
     if (!target) return;
-    const zoom = camRef.current.zoom;
+    const zoom = resetZoom ?? camRef.current.zoom;
+    camRef.current.zoom = zoom;
+    setZoomPct(Math.round(zoom * 100));
     const clamped = clampCamera(
       app.screen.width / 2 - target.worldX * TILE_PX * zoom,
       app.screen.height / 2 - target.worldY * TILE_PX * zoom,
@@ -386,6 +388,40 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
             sp.height = half;
             world.addChild(sp);
           });
+
+          // Softly feather the vertical/horizontal quadrant seams and blend the central river confluence
+          const seamCanvas = document.createElement("canvas");
+          seamCanvas.width = 512;
+          seamCanvas.height = 512;
+          const sctx = seamCanvas.getContext("2d")!;
+          // vertical center mist
+          const vg = sctx.createLinearGradient(256 - 26, 0, 256 + 26, 0);
+          vg.addColorStop(0, "rgba(104, 128, 68, 0)");
+          vg.addColorStop(0.5, "rgba(104, 128, 68, 0.58)");
+          vg.addColorStop(1, "rgba(104, 128, 68, 0)");
+          sctx.fillStyle = vg;
+          sctx.fillRect(256 - 26, 0, 52, 512);
+          // horizontal center mist
+          const hg = sctx.createLinearGradient(0, 256 - 26, 0, 256 + 26);
+          hg.addColorStop(0, "rgba(104, 128, 68, 0)");
+          hg.addColorStop(0.5, "rgba(104, 128, 68, 0.58)");
+          hg.addColorStop(1, "rgba(104, 128, 68, 0)");
+          sctx.fillStyle = hg;
+          sctx.fillRect(0, 256 - 26, 512, 52);
+          // central valley confluence haze & calm lake basin where the 4 rivers meet
+          const cg = sctx.createRadialGradient(256, 256, 12, 256, 256, 62);
+          cg.addColorStop(0, "rgba(74, 134, 166, 0.62)");
+          cg.addColorStop(0.45, "rgba(122, 146, 86, 0.45)");
+          cg.addColorStop(1, "rgba(104, 128, 68, 0)");
+          sctx.fillStyle = cg;
+          sctx.beginPath();
+          sctx.arc(256, 256, 62, 0, Math.PI * 2);
+          sctx.fill();
+
+          const seamOverlay = new Sprite(Texture.from(seamCanvas));
+          seamOverlay.width = worldPx;
+          seamOverlay.height = worldPx;
+          world.addChild(seamOverlay);
         } catch {
           try {
             const mapTex = await Assets.load<Texture>("/assets/world_map.jpg");
@@ -552,7 +588,7 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         <button type="button" onClick={() => setZoomAt(camRef.current.zoom * 1.25)} title="Zoom in">+</button>
         <span className="map-zoom-label">{zoomPct}%</span>
         <button type="button" onClick={() => setZoomAt(camRef.current.zoom * 0.8)} title="Zoom out">−</button>
-        <button type="button" onClick={() => centerOnCity()} title="Center on your capital">Home</button>
+        <button type="button" onClick={() => centerOnCity(undefined, DEFAULT_ZOOM)} title="Center on your capital">Home</button>
       </div>
 
       {/* Clickable Minimap */}
