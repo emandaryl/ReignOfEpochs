@@ -1,0 +1,471 @@
+import {
+  addResources,
+  applyOfflineProgress,
+  calculateCityRates,
+  calculateCityScore,
+  calculateMarchDurationMs,
+  createDungeonGarrison,
+  createInitialCity,
+  generateWorldDungeons,
+  getTotalArmySize,
+  resolveCityBattle,
+  resolveDungeonBattle,
+  runAITick,
+  type AIDifficulty,
+  type ChatMessage,
+  type CityState,
+  type MarchOrder,
+  type UnitId,
+  type WorldSnapshot,
+} from "@lou/core";
+import { createId } from "./auth.js";
+import type { GameDatabase } from "./db.js";
+
+export const DEFAULT_WORLD_ID = "world-realm-1";
+
+export class WorldEngine {
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+  private tickHandle?: ReturnType<typeof setInterval>;
+
+  constructor(private readonly db: GameDatabase) {
+    this.ensureDefaultWorld();
+  }
+
+  start(): void {
+    if (this.tickHandle) return;
+    // Lightweight scheduler: resolves due marches, dungeon respawns, and AI turns
+    // (NOT polling/mutating every player's resources every second — those use lazy timestamps!)
+    this.tickHandle = setInterval(() => {
+      try {
+        this.processScheduledEvents(Date.now());
+      } catch (err) {
+        console.error("[engine] tick error:", err);
+      }
+    }, 3000);
+  }
+
+  stop(): void {
+    if (this.tickHandle) {
+      clearInterval(this.tickHandle);
+      this.tickHandle = undefined;
+    }
+  }
+
+  subscribe(worldId: string, cb: (event: unknown) => void): () => void {
+    let set = this.listeners.get(worldId);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(worldId, set);
+    }
+    set.add(cb);
+    return () => {
+      set?.delete(cb);
+    };
+  }
+
+  broadcast(worldId: string, event: unknown): void {
+    const set = this.listeners.get(worldId);
+    if (!set) return;
+    for (const cb of set) cb(event);
+  }
+
+  ensureDefaultWorld(): void {
+    const existing = this.db.getWorld(DEFAULT_WORLD_ID);
+    if (existing) return;
+    const now = Date.now();
+    this.db.createWorld({
+      id: DEFAULT_WORLD_ID,
+      name: "Realm I (Shared)",
+      mode: "multiplayer",
+      owner_id: null,
+      created_at: now,
+    });
+    for (const dungeon of generateWorldDungeons(DEFAULT_WORLD_ID)) {
+      this.db.saveDungeon(DEFAULT_WORLD_ID, dungeon);
+    }
+    // Seed two AI rivals in the shared realm so the world feels alive immediately
+    this.seedAICities(DEFAULT_WORLD_ID, now, [
+      { name: "Ironhold", ownerName: "Baron Vex (AI)", difficulty: "normal", x: 14, y: 14 },
+      { name: "Silverkeep", ownerName: "Lady Mira (AI)", difficulty: "easy", x: 5, y: 13 },
+    ]);
+  }
+
+  createSinglePlayerWorld(ownerId: string, ownerName: string, difficulty: AIDifficulty): { worldId: string; city: CityState } {
+    const now = Date.now();
+    const worldId = createId("sp");
+    this.db.createWorld({
+      id: worldId,
+      name: `${ownerName}'s Realm (${difficulty})`,
+      mode: "singleplayer",
+      owner_id: ownerId,
+      created_at: now,
+    });
+    for (const dungeon of generateWorldDungeons(worldId)) {
+      this.db.saveDungeon(worldId, dungeon);
+    }
+    const city = createInitialCity({
+      id: createId("city"),
+      worldId,
+      ownerId,
+      ownerName,
+      name: `${ownerName}'s Keep`,
+      worldX: 10,
+      worldY: 9,
+      nowMs: now,
+      speedMultiplier: 3, // snappy progression in single-player
+    });
+    this.db.saveCity(city);
+
+    this.seedAICities(worldId, now, [
+      { name: "Vexhold", ownerName: "Baron Vex (AI)", difficulty, x: 4, y: 4 },
+      { name: "Ashspire", ownerName: "Lord Kael (AI)", difficulty, x: 16, y: 4 },
+      { name: "Thornwall", ownerName: "Lady Mira (AI)", difficulty, x: 15, y: 16 },
+    ], 3);
+
+    return { worldId, city };
+  }
+
+  private seedAICities(
+    worldId: string,
+    now: number,
+    specs: Array<{ name: string; ownerName: string; difficulty: AIDifficulty; x: number; y: number }>,
+    speedMultiplier = 1
+  ): void {
+    for (const spec of specs) {
+      const botId = createId("ai");
+      const city = createInitialCity({
+        id: createId("city"),
+        worldId,
+        ownerId: botId,
+        ownerName: spec.ownerName,
+        name: spec.name,
+        worldX: spec.x,
+        worldY: spec.y,
+        isAI: true,
+        aiDifficulty: spec.difficulty,
+        nowMs: now,
+        speedMultiplier,
+      });
+      this.db.saveCity(city);
+    }
+  }
+
+  ensureUserCity(worldId: string, userId: string, username: string): CityState {
+    const existing = this.db.findCityByOwner(worldId, userId);
+    if (existing) {
+      applyOfflineProgress(existing, Date.now());
+      this.db.saveCity(existing);
+      return existing;
+    }
+    const existingCities = this.db.listCitiesInWorld(worldId);
+    const angle = (existingCities.length * 2.399) % (Math.PI * 2);
+    const worldX = Math.max(1, Math.min(18, Math.round(10 + Math.cos(angle) * 6)));
+    const worldY = Math.max(1, Math.min(18, Math.round(10 + Math.sin(angle) * 6)));
+
+    const city = createInitialCity({
+      id: createId("city"),
+      worldId,
+      ownerId: userId,
+      ownerName: username,
+      name: `${username}'s Keep`,
+      worldX,
+      worldY,
+      nowMs: Date.now(),
+      speedMultiplier: 1,
+    });
+    this.db.saveCity(city);
+    this.broadcast(worldId, { type: "world_update" });
+    return city;
+  }
+
+  getSnapshot(worldId: string, userId: string): WorldSnapshot {
+    const world = this.db.getWorld(worldId);
+    const cities = this.db.listCitiesInWorld(worldId);
+    const dungeons = this.db.listDungeonsInWorld(worldId);
+    const marches = this.db.listActiveMarches(worldId);
+    const reports = this.db.listReportsForUser(worldId, userId, 30);
+    const chat = this.db.listChat(worldId, 50);
+
+    return {
+      worldId,
+      worldName: world?.name ?? worldId,
+      serverTime: Date.now(),
+      cities: cities.map((c) => ({
+        id: c.id,
+        ownerId: c.ownerId,
+        ownerName: c.ownerName,
+        name: c.name,
+        isAI: c.isAI,
+        aiDifficulty: c.aiDifficulty,
+        worldX: c.worldX,
+        worldY: c.worldY,
+        score: c.score,
+        armySize: getTotalArmySize(c.army),
+      })),
+      dungeons,
+      marches,
+      reports,
+      chat,
+    };
+  }
+
+  launchMarch(params: {
+    city: CityState;
+    targetType: "dungeon" | "city";
+    targetId: string;
+    units: Partial<Record<UnitId, number>>;
+    nowMs?: number;
+  }): { ok: true; march: MarchOrder } | { ok: false; error: string } {
+    const now = params.nowMs ?? Date.now();
+    applyOfflineProgress(params.city, now);
+
+    // Validate units available
+    let totalSending = 0;
+    const cleaned: Partial<Record<UnitId, number>> = {};
+    for (const [id, raw] of Object.entries(params.units) as Array<[UnitId, number]>) {
+      const count = Math.floor(raw ?? 0);
+      if (count <= 0) continue;
+      if (id === "Cityguard") {
+        return { ok: false, error: "Cityguards stay behind to defend the walls." };
+      }
+      const have = params.city.army[id] ?? 0;
+      if (count > have) {
+        return { ok: false, error: `Not enough ${id} units (have ${have}).` };
+      }
+      cleaned[id] = count;
+      totalSending += count;
+    }
+    if (totalSending <= 0) {
+      return { ok: false, error: "Select at least one unit to send." };
+    }
+
+    let targetName = "";
+    let toX = 0;
+    let toY = 0;
+
+    if (params.targetType === "dungeon") {
+      const dungeon = this.db.getDungeon(params.targetId);
+      if (!dungeon) return { ok: false, error: "Dungeon not found." };
+      if (dungeon.cleared) return { ok: false, error: "Dungeon is cleared and awaiting respawn." };
+      targetName = dungeon.name;
+      toX = dungeon.worldX;
+      toY = dungeon.worldY;
+    } else {
+      const targetCity = this.db.getCity(params.targetId);
+      if (!targetCity || targetCity.id === params.city.id) {
+        return { ok: false, error: "Invalid target city." };
+      }
+      targetName = targetCity.name;
+      toX = targetCity.worldX;
+      toY = targetCity.worldY;
+    }
+
+    // Deduct marching troops from city
+    for (const [id, count] of Object.entries(cleaned) as Array<[UnitId, number]>) {
+      params.city.army[id] = (params.city.army[id] ?? 0) - count;
+      if (params.city.army[id] === 0) delete params.city.army[id];
+    }
+    params.city.score = calculateCityScore(params.city);
+    this.db.saveCity(params.city);
+
+    const durationMs = calculateMarchDurationMs(params.city.worldX, params.city.worldY, toX, toY, cleaned);
+    const march: MarchOrder = {
+      id: createId("march"),
+      worldId: params.city.worldId,
+      sourceCityId: params.city.id,
+      sourceCityName: params.city.name,
+      ownerId: params.city.ownerId,
+      targetType: params.targetType,
+      targetId: params.targetId,
+      targetName,
+      units: cleaned,
+      departedAt: now,
+      arrivesAt: now + durationMs,
+      resolved: false,
+    };
+    this.db.saveMarch(march);
+    this.broadcast(params.city.worldId, { type: "march_created", march });
+    return { ok: true, march };
+  }
+
+  private lastAITickAt = 0;
+
+  processScheduledEvents(now: number): void {
+    const activeMarches = this.db.listActiveMarches();
+    const touchedWorlds = new Set<string>();
+
+    for (const march of activeMarches) {
+      if (march.arrivesAt > now) continue;
+      this.resolveMarch(march, now);
+      touchedWorlds.add(march.worldId);
+    }
+
+    // Run AI decisions and dungeon respawns every 12 seconds
+    if (now - this.lastAITickAt >= 12000) {
+      this.lastAITickAt = now;
+      const worldIds = new Set<string>([DEFAULT_WORLD_ID]);
+      for (const w of this.db.db.prepare("SELECT id FROM worlds").all() as unknown as Array<{ id: string }>) {
+        worldIds.add(w.id);
+      }
+
+      for (const wid of worldIds) {
+        const dungeons = this.db.listDungeonsInWorld(wid);
+        for (const d of dungeons) {
+          if (d.cleared && d.respawnAt && d.respawnAt <= now) {
+            d.cleared = false;
+            d.respawnAt = null;
+            d.garrison = createDungeonGarrison(d.type, d.level);
+            this.db.saveDungeon(wid, d);
+            touchedWorlds.add(wid);
+          }
+        }
+        const cities = this.db.listCitiesInWorld(wid);
+        for (const city of cities) {
+          if (!city.isAI) continue;
+          const decision = runAITick(city, dungeons, now);
+          this.db.saveCity(city);
+          if (decision.action === "attack_dungeon" && decision.attackTargetDungeonId && decision.attackUnits) {
+            this.launchMarch({
+              city,
+              targetType: "dungeon",
+              targetId: decision.attackTargetDungeonId,
+              units: decision.attackUnits,
+              nowMs: now,
+            });
+          }
+          if (decision.action !== "idle") touchedWorlds.add(wid);
+        }
+      }
+    }
+
+    for (const wid of touchedWorlds) {
+      this.broadcast(wid, { type: "world_update" });
+    }
+  }
+
+  private resolveMarch(march: MarchOrder, now: number): void {
+    const sourceCity = this.db.getCity(march.sourceCityId);
+    if (!sourceCity) {
+      march.resolved = true;
+      this.db.saveMarch(march);
+      return;
+    }
+    applyOfflineProgress(sourceCity, now);
+
+    if (march.targetType === "dungeon") {
+      const dungeon = this.db.getDungeon(march.targetId);
+      if (!dungeon || dungeon.cleared) {
+        // Return troops safely if already cleared
+        for (const [id, count] of Object.entries(march.units) as Array<[UnitId, number]>) {
+          sourceCity.army[id] = (sourceCity.army[id] ?? 0) + count;
+        }
+        this.db.saveCity(sourceCity);
+        march.resolved = true;
+        this.db.saveMarch(march);
+        return;
+      }
+
+      const report = resolveDungeonBattle({
+        reportId: createId("rpt"),
+        worldId: march.worldId,
+        ownerId: march.ownerId,
+        attackerCityName: sourceCity.name,
+        attackerArmy: march.units,
+        dungeon,
+        nowMs: now,
+      });
+
+      // Return surviving troops
+      for (const [id, count] of Object.entries(report.attacker.survivingUnits)) {
+        if (count > 0) {
+          const uid = id as UnitId;
+          sourceCity.army[uid] = (sourceCity.army[uid] ?? 0) + count;
+        }
+      }
+
+      if (report.outcome === "victory") {
+        const cap = calculateCityRates(sourceCity).storageCap;
+        addResources(sourceCity.resources, report.loot, cap);
+        dungeon.cleared = true;
+        dungeon.respawnAt = now + 90_000; // respawn in 90s for active play
+        this.db.saveDungeon(march.worldId, dungeon);
+      }
+
+      sourceCity.score = calculateCityScore(sourceCity);
+      this.db.saveCity(sourceCity);
+      this.db.saveReport(report);
+      march.resolved = true;
+      this.db.saveMarch(march);
+      this.broadcast(march.worldId, { type: "battle_report", report });
+      return;
+    }
+
+    // PvP / vs AI city battle
+    const targetCity = this.db.getCity(march.targetId);
+    if (!targetCity) {
+      march.resolved = true;
+      this.db.saveMarch(march);
+      return;
+    }
+    applyOfflineProgress(targetCity, now);
+
+    const report = resolveCityBattle({
+      reportId: createId("rpt"),
+      worldId: march.worldId,
+      ownerId: march.ownerId,
+      defenderOwnerId: targetCity.ownerId,
+      attackerCityName: sourceCity.name,
+      attackerArmy: march.units,
+      defenderCityName: targetCity.name,
+      defenderArmy: targetCity.army,
+      defenderResources: targetCity.resources,
+      nowMs: now,
+    });
+
+    // Update attacker survivors
+    for (const [id, count] of Object.entries(report.attacker.survivingUnits)) {
+      if (count > 0) {
+        const uid = id as UnitId;
+        sourceCity.army[uid] = (sourceCity.army[uid] ?? 0) + count;
+      }
+    }
+    // Update defender survivors
+    targetCity.army = {};
+    for (const [id, count] of Object.entries(report.defender.survivingUnits)) {
+      if (count > 0) {
+        targetCity.army[id as UnitId] = count;
+      }
+    }
+    if (report.outcome === "victory") {
+      targetCity.resources.wood = Math.max(0, targetCity.resources.wood - (report.loot.wood ?? 0));
+      targetCity.resources.stone = Math.max(0, targetCity.resources.stone - (report.loot.stone ?? 0));
+      targetCity.resources.iron = Math.max(0, targetCity.resources.iron - (report.loot.iron ?? 0));
+      targetCity.resources.food = Math.max(0, targetCity.resources.food - (report.loot.food ?? 0));
+      targetCity.resources.gold = Math.max(0, targetCity.resources.gold - (report.loot.gold ?? 0));
+      addResources(sourceCity.resources, report.loot, calculateCityRates(sourceCity).storageCap);
+    }
+
+    sourceCity.score = calculateCityScore(sourceCity);
+    targetCity.score = calculateCityScore(targetCity);
+    this.db.saveCity(sourceCity);
+    this.db.saveCity(targetCity);
+    this.db.saveReport(report);
+    march.resolved = true;
+    this.db.saveMarch(march);
+    this.broadcast(march.worldId, { type: "battle_report", report });
+  }
+
+  postChat(worldId: string, authorId: string, authorName: string, text: string): ChatMessage {
+    const msg: ChatMessage = {
+      id: createId("msg"),
+      worldId,
+      authorId,
+      authorName,
+      text: text.trim().slice(0, 400),
+      createdAt: Date.now(),
+    };
+    this.db.addChat(msg);
+    this.broadcast(worldId, { type: "chat", message: msg });
+    return msg;
+  }
+}
