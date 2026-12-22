@@ -160,8 +160,15 @@ export default function CityCanvas({ city, selected, onSelect }: Props) {
         host.appendChild(app.canvas);
         const world = new Container();
         const total = city.gridSize * TILE_SIZE;
-        world.x = Math.floor((host.clientWidth - total) / 2);
-        world.y = Math.floor((host.clientHeight - total) / 2);
+        const pad = 28;
+        const fitScale = Math.max(
+          0.45,
+          Math.min(1, (host.clientWidth - pad * 2) / total, (host.clientHeight - pad * 2) / total)
+        );
+        zoomRef.current = fitScale;
+        world.scale.set(fitScale);
+        world.x = Math.floor((host.clientWidth - total * fitScale) / 2);
+        world.y = Math.floor((host.clientHeight - total * fitScale) / 2);
         app.stage.addChild(world);
 
         appRef.current = app;

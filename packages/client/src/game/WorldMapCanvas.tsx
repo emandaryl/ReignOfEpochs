@@ -63,8 +63,14 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         host.appendChild(app.canvas);
         const layer = new Container();
         const total = WORLD_GRID * CELL;
-        layer.x = Math.floor((host.clientWidth - total) / 2);
-        layer.y = Math.floor((host.clientHeight - total) / 2);
+        const pad = 24;
+        const scale = Math.min(
+          (host.clientWidth - pad * 2) / total,
+          (host.clientHeight - pad * 2) / total
+        );
+        layer.scale.set(scale);
+        layer.x = Math.floor((host.clientWidth - total * scale) / 2);
+        layer.y = Math.floor((host.clientHeight - total * scale) / 2);
         app.stage.addChild(layer);
 
         appRef.current = app;
@@ -73,8 +79,8 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
 
         const onClick = (e: PointerEvent) => {
           const rect = app.canvas.getBoundingClientRect();
-          const lx = e.clientX - rect.left - layer.x;
-          const ly = e.clientY - rect.top - layer.y;
+          const lx = (e.clientX - rect.left - layer.x) / layer.scale.x;
+          const ly = (e.clientY - rect.top - layer.y) / layer.scale.y;
           const snap = snapshotRef.current;
 
           let best: { type: "dungeon" | "city"; id: string; dist: number } | null = null;
@@ -110,7 +116,7 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
     renderWorld(layer, snapshot, myCityId, selected);
   }, [snapshot, myCityId, selected]);
 
-  return <div ref={hostRef} style={{ width: "100%", height: 340, borderRadius: 10, overflow: "hidden", border: "1px solid var(--border)" }} />;
+  return <div ref={hostRef} style={{ width: "100%", height: 460, borderRadius: 10, overflow: "hidden", border: "1px solid var(--border)" }} />;
 }
 
 function renderWorld(

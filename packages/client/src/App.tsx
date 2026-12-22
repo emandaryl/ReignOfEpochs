@@ -226,16 +226,18 @@ export default function App() {
             {authMode === "register" && (
               <label>
                 Commander Name
-                <input value={username} onChange={(e) => setUsername(e.target.value)} required minLength={2} />
+                <input id="auth-username" name="username" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={2} />
               </label>
             )}
             <label>
               Email
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              <input id="auth-email" name="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </label>
             <label>
               Password
               <input
+                id="auth-password"
+                name="password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -546,6 +548,8 @@ export default function App() {
                 </div>
                 <form className="chat-form" onSubmit={handleChat}>
                   <input
+                    id="realm-chat-input"
+                    name="chat"
                     placeholder="Realm chat..."
                     value={chatText}
                     onChange={(e) => setChatText(e.target.value)}
