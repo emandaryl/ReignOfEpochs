@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, Texture, TilingSprite } from "pixi.js";
+import { Application, Assets, Container, Graphics, Text, TextStyle, Texture, TilingSprite } from "pixi.js";
 import type { WorldResourceNode, WorldSnapshot } from "@roe/core";
 
 interface SelectedTarget {
@@ -358,93 +358,59 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         host.appendChild(app.canvas);
 
         const world = new Container();
-        // Repeating seamless meadow base across the entire 6,400 x 6,400 px realm
+        // Unified, SEAMLESS world terrain base — zero hard seams anywhere!
+        // Uses our painterly sunlit meadow texture tiled seamlessly, plus one continuous
+        // winding river and perimeter mountain ridges that frame the entire 100×100 realm.
         try {
           const meadowTex = await Assets.load<Texture>("/assets/city_bg.jpg");
           const tiled = new TilingSprite({ texture: meadowTex, width: worldPx, height: worldPx });
-          tiled.tileScale.set(0.65);
+          tiled.tileScale.set(0.5);
           world.addChild(tiled);
         } catch {
           const fallback = new Graphics().rect(0, 0, worldPx, worldPx).fill(0x567832);
           world.addChild(fallback);
         }
 
-        // Layer crisp 2x2 stitched world quadrants (world_nw, world_ne, world_sw, world_se).
-        // If not yet present, fall back cleanly to 1:1 mirrored tiling of world_map.jpg (no ugly 4x zoom/blur!).
-        const half = worldPx / 2;
-        const quads: Array<{ url: string; x: number; y: number; flipX?: boolean; flipY?: boolean }> = [
-          { url: "/assets/world_nw.jpg", x: 0, y: 0 },
-          { url: "/assets/world_ne.jpg", x: half, y: 0 },
-          { url: "/assets/world_sw.jpg", x: 0, y: half },
-          { url: "/assets/world_se.jpg", x: half, y: half },
-        ];
-        try {
-          const loaded = await Promise.all(quads.map((q) => Assets.load<Texture>(q.url)));
-          loaded.forEach((tex, i) => {
-            const sp = new Sprite(tex);
-            sp.x = quads[i].x;
-            sp.y = quads[i].y;
-            sp.width = half;
-            sp.height = half;
-            world.addChild(sp);
-          });
-
-          // Softly feather the vertical/horizontal quadrant seams and blend the central river confluence
-          const seamCanvas = document.createElement("canvas");
-          seamCanvas.width = 512;
-          seamCanvas.height = 512;
-          const sctx = seamCanvas.getContext("2d")!;
-          // vertical center mist
-          const vg = sctx.createLinearGradient(256 - 26, 0, 256 + 26, 0);
-          vg.addColorStop(0, "rgba(104, 128, 68, 0)");
-          vg.addColorStop(0.5, "rgba(104, 128, 68, 0.58)");
-          vg.addColorStop(1, "rgba(104, 128, 68, 0)");
-          sctx.fillStyle = vg;
-          sctx.fillRect(256 - 26, 0, 52, 512);
-          // horizontal center mist
-          const hg = sctx.createLinearGradient(0, 256 - 26, 0, 256 + 26);
-          hg.addColorStop(0, "rgba(104, 128, 68, 0)");
-          hg.addColorStop(0.5, "rgba(104, 128, 68, 0.58)");
-          hg.addColorStop(1, "rgba(104, 128, 68, 0)");
-          sctx.fillStyle = hg;
-          sctx.fillRect(0, 256 - 26, 512, 52);
-          // central valley confluence haze & calm lake basin where the 4 rivers meet
-          const cg = sctx.createRadialGradient(256, 256, 12, 256, 256, 62);
-          cg.addColorStop(0, "rgba(74, 134, 166, 0.62)");
-          cg.addColorStop(0.45, "rgba(122, 146, 86, 0.45)");
-          cg.addColorStop(1, "rgba(104, 128, 68, 0)");
-          sctx.fillStyle = cg;
-          sctx.beginPath();
-          sctx.arc(256, 256, 62, 0, Math.PI * 2);
-          sctx.fill();
-
-          const seamOverlay = new Sprite(Texture.from(seamCanvas));
-          seamOverlay.width = worldPx;
-          seamOverlay.height = worldPx;
-          world.addChild(seamOverlay);
-        } catch {
-          try {
-            const mapTex = await Assets.load<Texture>("/assets/world_map.jpg");
-            // Crisp 2x2 mirrored tile mosaic so rivers/forests never stretch past native resolution
-            const tileW = worldPx / 4;
-            const tileH = worldPx / 4;
-            for (let ty = 0; ty < 4; ty++) {
-              for (let tx = 0; tx < 4; tx++) {
-                const sp = new Sprite(mapTex);
-                sp.width = tileW;
-                sp.height = tileH;
-                sp.anchor.set(0.5);
-                sp.x = tx * tileW + tileW / 2;
-                sp.y = ty * tileH + tileH / 2;
-                sp.scale.x = (tx % 2 === 1 ? -1 : 1) * Math.abs(sp.scale.x);
-                sp.scale.y = (ty % 2 === 1 ? -1 : 1) * Math.abs(sp.scale.y);
-                world.addChild(sp);
-              }
-            }
-          } catch {
-            // meadow tiling already underneath
-          }
+        // Single continuous river spline meandering across the entire realm (zero breaks/seams)
+        const riverG = new Graphics();
+        const riverPts: Array<{ x: number; y: number }> = [];
+        for (let i = 0; i <= 40; i++) {
+          const t = i / 40;
+          const x = t * worldPx;
+          const y =
+            worldPx * 0.54 +
+            Math.sin(t * Math.PI * 3.0 + 0.4) * (worldPx * 0.11) +
+            Math.cos(t * Math.PI * 6.2) * (worldPx * 0.035);
+          riverPts.push({ x, y });
         }
+        const traceRiver = (pts: Array<{ x: number; y: number }>) => {
+          riverG.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) riverG.lineTo(pts[i].x, pts[i].y);
+        };
+        traceRiver(riverPts);
+        riverG.stroke({ width: 138, color: 0x3b3524, alpha: 0.25, cap: "round", join: "round" });
+        traceRiver(riverPts);
+        riverG.stroke({ width: 108, color: 0xc2ae7c, alpha: 0.9, cap: "round", join: "round" });
+        traceRiver(riverPts);
+        riverG.stroke({ width: 78, color: 0x2f74a3, alpha: 0.95, cap: "round", join: "round" });
+        traceRiver(riverPts);
+        riverG.stroke({ width: 34, color: 0x62add9, alpha: 0.65, cap: "round", join: "round" });
+
+        // Scenic snow-dusted mountain ridges framing the outer corners of the realm
+        const drawPeak = (mx: number, my: number, size: number) => {
+          riverG.ellipse(mx + size * 0.14, my + size * 0.42, size * 0.92, size * 0.32).fill({ color: 0x18210f, alpha: 0.35 });
+          riverG.poly([mx, my - size * 0.85, mx - size * 0.85, my + size * 0.42, mx + size * 0.06, my + size * 0.46]).fill(0x8c867c);
+          riverG.poly([mx, my - size * 0.85, mx + size * 0.85, my + size * 0.42, mx + size * 0.06, my + size * 0.46]).fill(0x57534d);
+          riverG.poly([mx, my - size * 0.85, mx - size * 0.28, my - size * 0.35, mx - size * 0.05, my - size * 0.42, mx + size * 0.18, my - size * 0.33]).fill(0xe6e4dd);
+        };
+        const cornerPeaks = [
+          [0.05, 0.06, 210], [0.11, 0.09, 150], [0.06, 0.14, 130],
+          [0.95, 0.07, 220], [0.89, 0.11, 155], [0.94, 0.15, 135],
+          [0.06, 0.94, 215], [0.12, 0.90, 150],
+          [0.94, 0.93, 210], [0.88, 0.89, 145],
+        ];
+        for (const [fx, fy, sz] of cornerPeaks) drawPeak(fx * worldPx, fy * worldPx, sz);
+        world.addChild(riverG);
 
         // World border frame
         const border = new Graphics().rect(0, 0, worldPx, worldPx).stroke({ width: 12, color: 0x3b2a17 });
