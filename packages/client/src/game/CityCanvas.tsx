@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Application, Container, Graphics, Text, TextStyle } from "pixi.js";
-import type { CityState, TileState, TileType } from "@lou/core";
+import type { CityState, TileState, TileType } from "@roe/core";
 
 interface Props {
   city: CityState;
@@ -107,9 +107,9 @@ function drawTileArt(g: Graphics, type: TileType, x: number, y: number): void {
     case "BUILDING_CITYGUARD_HOUSE":
     case "BUILDING_TRAINING_GROUND":
     case "BUILDING_STABLE":
-    case "BUILDING_MOONGLOW_TOWER": {
+    case "BUILDING_ARCANE_SPIRE": {
       const roof =
-        type === "BUILDING_MOONGLOW_TOWER"
+        type === "BUILDING_ARCANE_SPIRE"
           ? 0x5c3e96
           : type === "BUILDING_STABLE"
             ? 0x8f5b28
@@ -119,7 +119,7 @@ function drawTileArt(g: Graphics, type: TileType, x: number, y: number): void {
       g.rect(px + 8, py + 17, 28, 21).fill(0xb9b1a3);
       g.poly([px + 5, py + 18, cx, py + 6, px + 39, py + 18]).fill(roof);
       g.rect(cx - 4, py + 27, 8, 11).fill(0x3d3228);
-      if (type === "BUILDING_MOONGLOW_TOWER") {
+      if (type === "BUILDING_ARCANE_SPIRE") {
         g.circle(cx, py + 7, 4).fill(0xc79bff);
       }
       break;

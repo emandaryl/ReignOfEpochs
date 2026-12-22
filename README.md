@@ -1,8 +1,8 @@
-# Crown of Ultima (LordOfUltima-Redo)
+# Reign of Epochs
 
-Modern, cross-platform, commercially safe browser redo of the classic *Lord of Ultima* city-builder and strategy game. Built with **100% original procedural art** (no EA-copyrighted assets or audio from the legacy repo).
+Original, cross-platform, commercially safe browser city-builder and real-time strategy game. Built from scratch with **100% original code and procedural art** (no proprietary third-party code, art, or audio).
 
-## Goals Implemented
+## Features
 - **Dungeon Combat & PvP** — Deterministic multi-class battle resolver (`infantry`, `cavalry`, `magic`, `artillery`) with battle reports, troop losses, and resource plunder.
 - **Multiplayer Realms** — Shared persistent worlds with live **WebSocket** sync (marches, battle notifications, world updates, realm chat).
 - **Real-Time Resources & Offline Progression** — Timestamp-based lazy calculation computes exact accrued production whenever you load or act, capped by storage and accounting for troop food upkeep (no heavy per-second polling cron).
@@ -10,9 +10,9 @@ Modern, cross-platform, commercially safe browser redo of the classic *Lord of U
 - **Single-Player vs AI Opponents** — Create a solo realm (`easy` / `normal` / `hard`) where 3 AI lords expand cities, upgrade buildings, research tech, recruit armies, and raid dungeons using the exact same rules as players.
 
 ## Project Structure
-- `packages/core` — Headless deterministic simulation core (buildings, units, research, dungeons, economy, combat, marches, AI). Zero UI or server dependencies.
-- `packages/server` — Fastify API + WebSocket server + `node:sqlite` persistence + lightweight scheduled event queue.
-- `packages/client` — React 19 + Vite + PixiJS v8 interactive 19×19 city builder with original procedural tiles, live resource interpolation, army recruitment, research, world/dungeons view, battle reports, and chat.
+- `packages/core` (`@roe/core`) — Headless deterministic simulation core (buildings, units, research, dungeons, economy, combat, marches, AI). Zero UI or server dependencies.
+- `packages/server` (`@roe/server`) — Fastify API + WebSocket server + `node:sqlite` persistence + lightweight scheduled event queue.
+- `packages/client` (`@roe/client`) — React 19 + Vite + PixiJS v8 interactive 19×19 city builder & world map with original procedural tiles, live resource interpolation, recruitment, research, battle reports, and chat.
 
 ## License Safety (Commercial-Free Permissive Stack)
 Every dependency is free, widely used, and permissively licensed for commercial use:
@@ -26,10 +26,10 @@ Every dependency is free, widely used, and permissively licensed for commercial 
 pnpm install
 
 # Build shared core and run unit tests
-pnpm --filter @lou/core build
-pnpm --filter @lou/core test
+pnpm --filter @roe/core build
+pnpm --filter @roe/core test
 
-# Start server (port 3001) and client (port 5173) together
+# Start server and client together
 pnpm dev
 ```
 Then open `http://localhost:5173` in your browser.

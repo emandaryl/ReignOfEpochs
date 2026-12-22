@@ -14,7 +14,7 @@ import {
   upgradeTile,
 } from "../src/index.js";
 
-describe("LordOfUltima core simulation", () => {
+describe("Reign of Epochs core simulation", () => {
   it("computes lazy offline resource catch-up capped by storage", () => {
     const city = createInitialCity({
       id: "city-1",

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Application, Container, Graphics, Text, TextStyle } from "pixi.js";
-import type { WorldSnapshot } from "@lou/core";
+import type { WorldSnapshot } from "@roe/core";
 
 interface SelectedTarget {
   type: "dungeon" | "city";

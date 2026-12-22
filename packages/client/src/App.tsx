@@ -17,7 +17,7 @@ import {
   type ResourceBag,
   type UnitId,
   type WorldSnapshot,
-} from "@lou/core";
+} from "@roe/core";
 import { api, getStoredToken, setStoredToken, type AuthUser, type WorldSummary } from "./api.js";
 import CityCanvas from "./game/CityCanvas.js";
 import WorldMapCanvas from "./game/WorldMapCanvas.js";
@@ -204,7 +204,7 @@ export default function App() {
     return (
       <div className="auth-shell">
         <div className="auth-card">
-          <h1>Crown of Ultima</h1>
+          <h1>Reign of Epochs</h1>
           <p className="subtitle">
             Modern open-source city-builder, dungeon combat, AI skirmishes &amp; multiplayer realms.
           </p>
@@ -404,7 +404,7 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span>Crown of Ultima</span>
+          <span>Reign of Epochs</span>
           <span className="badge">{city.name}</span>
           <span className="badge">Score {fmt(city.score)}</span>
         </div>
@@ -563,7 +563,7 @@ export default function App() {
               <h3>Current Garrison &amp; Food Upkeep</h3>
               <p>
                 Upkeep: {Math.round(rates.foodUpkeepPerMinute)} Food/min. Build Barracks, Training Ground, Stables,
-                or Moonglow Tower to unlock stronger units.
+                or Arcane Spire to unlock stronger units.
               </p>
               <div className="cost-row">
                 {UNIT_IDS.filter((id) => (city.army[id] ?? 0) > 0).map((id) => (

@@ -17,7 +17,7 @@ import {
   type MarchOrder,
   type UnitId,
   type WorldSnapshot,
-} from "@lou/core";
+} from "@roe/core";
 import { createId } from "./auth.js";
 import type { GameDatabase } from "./db.js";
 

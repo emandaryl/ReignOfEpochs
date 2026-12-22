@@ -7,7 +7,7 @@ import type {
   CityState,
   DungeonInstance,
   MarchOrder,
-} from "@lou/core";
+} from "@roe/core";
 
 export interface UserRow {
   id: string;
@@ -29,7 +29,7 @@ export class GameDatabase {
   public readonly db: DatabaseSync;
 
   constructor(filePath?: string) {
-    const target = filePath ?? resolve(process.cwd(), "data", "lou.sqlite");
+    const target = filePath ?? resolve(process.cwd(), "data", "roe.sqlite");
     if (target !== ":memory:") {
       mkdirSync(dirname(target), { recursive: true });
     }

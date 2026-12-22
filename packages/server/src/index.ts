@@ -16,7 +16,7 @@ import {
   type BuildingType,
   type ResearchId,
   type UnitId,
-} from "@lou/core";
+} from "@roe/core";
 import { createId, createSessionToken, hashPassword, verifyPassword } from "./auth.js";
 import { GameDatabase, type UserRow } from "./db.js";
 import { DEFAULT_WORLD_ID, WorldEngine } from "./engine.js";
@@ -312,4 +312,4 @@ app.addHook("onClose", async () => {
 });
 
 await app.listen({ port: PORT, host: "0.0.0.0" });
-console.log(`LordOfUltima-Redo server running at http://localhost:${PORT}`);
+console.log(`Reign of Epochs server running at http://localhost:${PORT}`);

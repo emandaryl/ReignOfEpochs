@@ -8,7 +8,7 @@ import type {
   ResearchId,
   UnitId,
   WorldSnapshot,
-} from "@lou/core";
+} from "@roe/core";
 
 export interface AuthUser {
   id: string;
@@ -32,7 +32,7 @@ export interface WorldStateResponse {
   snapshot: WorldSnapshot;
 }
 
-const TOKEN_KEY = "lou_auth_token";
+const TOKEN_KEY = "roe_auth_token";
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);

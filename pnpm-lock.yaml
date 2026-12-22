@@ -14,7 +14,7 @@ importers:
 
   packages/client:
     dependencies:
-      '@lou/core':
+      '@roe/core':
         specifier: workspace:*
         version: link:../core
       pixi.js:
@@ -54,7 +54,7 @@ importers:
       '@fastify/websocket':
         specifier: ^11.0.0
         version: 11.3.8
-      '@lou/core':
+      '@roe/core':
         specifier: workspace:*
         version: link:../core
       fastify:

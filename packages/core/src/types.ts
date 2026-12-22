@@ -33,7 +33,7 @@ export type TileType =
   | "BUILDING_CITYGUARD_HOUSE"
   | "BUILDING_TRAINING_GROUND"
   | "BUILDING_STABLE"
-  | "BUILDING_MOONGLOW_TOWER";
+  | "BUILDING_ARCANE_SPIRE";
 
 export type BuildingType = Exclude<
   TileType,

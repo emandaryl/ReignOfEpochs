@@ -1,12 +1,12 @@
 {
-  "name": "lord-of-ultima-redo",
+  "name": "reign-of-epochs",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "pnpm --parallel --filter @lou/server --filter @lou/client dev",
-    "dev:server": "pnpm --filter @lou/server dev",
-    "dev:client": "pnpm --filter @lou/client dev",
+    "dev": "pnpm --parallel --filter @roe/server --filter @roe/client dev",
+    "dev:server": "pnpm --filter @roe/server dev",
+    "dev:client": "pnpm --filter @roe/client dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"

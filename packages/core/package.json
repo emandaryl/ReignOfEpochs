@@ -1,5 +1,5 @@
 {
-  "name": "@lou/core",
+  "name": "@roe/core",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/index.js",
