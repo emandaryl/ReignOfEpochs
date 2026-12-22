@@ -69,6 +69,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  logout: () => apiFetch<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   me: () => apiFetch<{ user: AuthUser; worlds: WorldSummary[] }>("/api/auth/me"),
   createSinglePlayer: (difficulty: AIDifficulty) =>
     apiFetch<{ worldId: string; city: CityState; rates: CityRates; snapshot: WorldSnapshot }>(
@@ -101,6 +102,16 @@ export const api = {
     apiFetch<{ city: CityState; rates: CityRates }>(`/api/worlds/${worldId}/city/recruit`, {
       method: "POST",
       body: JSON.stringify({ unitId, quantity }),
+    }),
+  cancelBuild: (worldId: string, orderId: string) =>
+    apiFetch<{ city: CityState; rates: CityRates }>(`/api/worlds/${worldId}/city/build/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ orderId }),
+    }),
+  cancelRecruit: (worldId: string, orderId: string) =>
+    apiFetch<{ city: CityState; rates: CityRates }>(`/api/worlds/${worldId}/city/recruit/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ orderId }),
     }),
   launchMarch: (
     worldId: string,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BUILDING_DEFINITIONS,
   BUILDING_TYPES,
-  getTileBonusPercent,
+  getTileBonusBreakdown,
   getTownHallBuildingLimit,
   hasBuilding,
   NATURAL_RESOURCE_BONUSES,
@@ -21,6 +21,8 @@ import {
 import { api, getStoredToken, setStoredToken, type AuthUser, type WorldSummary } from "./api.js";
 import CityCanvas from "./game/CityCanvas.js";
 import WorldMapCanvas from "./game/WorldMapCanvas.js";
+import { BuildQueueCard, RecruitQueueCard } from "./components/QueueList.js";
+import { soundEngine } from "./game/sound.js";
 
 type Tab = "city" | "research" | "army" | "world" | "reports";
 
@@ -73,13 +75,34 @@ export default function App() {
   const [syncTime, setSyncTime] = useState<number>(Date.now());
 
   const [tab, setTab] = useState<Tab>("city");
+  const [sidebarTab, setSidebarTab] = useState<"build" | "queues" | "army">("build");
   const [selected, setSelected] = useState<{ x: number; y: number } | null>(null);
   const [recruitQty, setRecruitQty] = useState<Record<string, number>>({});
   const [marchDraft, setMarchDraft] = useState<Record<string, number>>({});
   const [worldTarget, setWorldTarget] = useState<{ type: "dungeon" | "city"; id: string } | null>(null);
+  const [worldFocus, setWorldFocus] = useState<{ type: "dungeon" | "city"; id: string } | null>(null);
   const [chatText, setChatText] = useState("");
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [showLevelBadges, setShowLevelBadges] = useState(() => localStorage.getItem("roe_show_levels") !== "0");
+  const [chatMinimized, setChatMinimized] = useState(() => localStorage.getItem("roe_chat_min") === "1");
+  const [darkTheme, setDarkTheme] = useState(() => localStorage.getItem("roe_theme") === "dark");
+  const [musicOn, setMusicOn] = useState(false);
+  const [sfxOn, setSfxOn] = useState(true);
+  const [nowTick, setNowTick] = useState(Date.now());
   const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkTheme ? "dark" : "light";
+    localStorage.setItem("roe_theme", darkTheme ? "dark" : "light");
+  }, [darkTheme]);
+
+  useEffect(() => {
+    localStorage.setItem("roe_show_levels", showLevelBadges ? "1" : "0");
+  }, [showLevelBadges]);
+
+  useEffect(() => {
+    localStorage.setItem("roe_chat_min", chatMinimized ? "1" : "0");
+  }, [chatMinimized]);
 
   const notify = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -134,13 +157,22 @@ export default function App() {
 
     ws.onmessage = (evt) => {
       try {
-        const msg = JSON.parse(evt.data as string) as { type: string; report?: { outcome: string; targetName: string }; message?: WorldSnapshot["chat"][number] };
+        const msg = JSON.parse(evt.data as string) as {
+          type: string;
+          report?: { ownerId?: string; defenderOwnerId?: string; outcome: string; targetName: string };
+          message?: WorldSnapshot["chat"][number];
+        };
         if (msg.type === "chat" && msg.message) {
           setSnapshot((prev) =>
             prev ? { ...prev, chat: [...prev.chat.slice(-49), msg.message!] } : prev
           );
         } else if (msg.type === "battle_report") {
-          if (msg.report) {
+          const isMine =
+            msg.report &&
+            (msg.report.ownerId === user.id || msg.report.defenderOwnerId === user.id);
+          if (isMine && msg.report) {
+            if (msg.report.outcome === "victory") soundEngine.playVictory();
+            else soundEngine.playDefeat();
             notify(`Battle ${msg.report.outcome.toUpperCase()}: ${msg.report.targetName}`);
           }
           void refreshWorld(activeWorldId);
@@ -158,11 +190,13 @@ export default function App() {
     };
   }, [activeWorldId, user, refreshWorld, notify]);
 
-  // Smooth client-side resource interpolation between server syncs
+  // Smooth client-side resource interpolation + live queue countdowns
   useEffect(() => {
     if (!city || !rates) return;
     const id = window.setInterval(() => {
-      const elapsedMin = ((Date.now() - syncTime) / 60000) * (city.speedMultiplier || 1);
+      const now = Date.now();
+      setNowTick(now);
+      const elapsedMin = ((now - syncTime) / 60000) * (city.speedMultiplier || 1);
       const cap = rates.storageCap;
       setDisplayRes({
         wood: Math.min(cap, city.resources.wood + rates.perMinute.wood * elapsedMin),
@@ -313,6 +347,7 @@ export default function App() {
 
             <button
               onClick={() => {
+                void api.logout().catch(() => {});
                 setStoredToken(null);
                 setUser(null);
                 setActiveWorldId(null);
@@ -333,7 +368,8 @@ export default function App() {
     try {
       const res = await api.build(activeWorldId, selected.x, selected.y, buildingType);
       applyCityUpdate(res.city, res.rates);
-      notify(`Built ${BUILDING_DEFINITIONS[buildingType].name}`);
+      soundEngine.playBuild();
+      notify(`Queued ${BUILDING_DEFINITIONS[buildingType].name} construction!`);
     } catch (err) {
       notify((err as Error).message, true);
     }
@@ -344,7 +380,8 @@ export default function App() {
     try {
       const res = await api.upgrade(activeWorldId, selected.x, selected.y);
       applyCityUpdate(res.city, res.rates);
-      notify("Building upgraded!");
+      soundEngine.playUpgrade();
+      notify("Upgrade queued!");
     } catch (err) {
       notify((err as Error).message, true);
     }
@@ -365,6 +402,7 @@ export default function App() {
     try {
       const res = await api.research(activeWorldId, researchId);
       applyCityUpdate(res.city, res.rates);
+      soundEngine.playResearch();
       notify(`Completed ${RESEARCH_DEFINITIONS[researchId].name} upgrade!`);
     } catch (err) {
       notify((err as Error).message, true);
@@ -376,7 +414,28 @@ export default function App() {
     try {
       const res = await api.recruit(activeWorldId, unitId, qty);
       applyCityUpdate(res.city, res.rates);
-      notify(`Recruited ${qty} ${UNIT_DEFINITIONS[unitId].name}`);
+      soundEngine.playRecruit();
+      notify(`Training ${qty} ${UNIT_DEFINITIONS[unitId].name}!`);
+    } catch (err) {
+      notify((err as Error).message, true);
+    }
+  };
+
+  const handleCancelBuild = async (orderId: string) => {
+    try {
+      const res = await api.cancelBuild(activeWorldId, orderId);
+      applyCityUpdate(res.city, res.rates);
+      notify("Construction canceled (100% refunded).");
+    } catch (err) {
+      notify((err as Error).message, true);
+    }
+  };
+
+  const handleCancelRecruit = async (orderId: string) => {
+    try {
+      const res = await api.cancelRecruit(activeWorldId, orderId);
+      applyCityUpdate(res.city, res.rates);
+      notify("Training canceled (100% refunded).");
     } catch (err) {
       notify((err as Error).message, true);
     }
@@ -427,6 +486,7 @@ export default function App() {
           <span className="brand-title">Reign of Epochs</span>
           <span className="badge">{city.name}</span>
           <span className="badge">Score {fmt(city.score)}</span>
+          <span className="badge">Units {rates.usedUnitSpace}/{rates.maxUnitSpace}</span>
         </div>
         <div className="resource-bar">
           {resEntries.map((r) => (
@@ -459,23 +519,145 @@ export default function App() {
         <button className={tab === "reports" ? "active" : ""} onClick={() => setTab("reports")}>
           Reports ({snapshot.reports.length})
         </button>
-        {toast && <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.text}</div>}
+        <div style={{ display: "flex", gap: 5, marginLeft: "auto", alignItems: "center" }}>
+          {toast && <div className={`toast ${toast.isError ? "error" : ""}`} style={{ marginLeft: 0 }}>{toast.text}</div>}
+          <button
+            type="button"
+            title="Toggle building level badges"
+            onClick={() => setShowLevelBadges((v) => !v)}
+          >
+            Levels: {showLevelBadges ? "On" : "Off"}
+          </button>
+          <button
+            type="button"
+            title="Toggle ambient medieval music"
+            onClick={() => {
+              const next = !musicOn;
+              setMusicOn(next);
+              soundEngine.setMusicEnabled(next);
+            }}
+          >
+            Music: {musicOn ? "On" : "Off"}
+          </button>
+          <button
+            type="button"
+            title="Toggle sound effects"
+            onClick={() => {
+              const next = !sfxOn;
+              setSfxOn(next);
+              soundEngine.setSfxEnabled(next);
+            }}
+          >
+            SFX: {sfxOn ? "On" : "Off"}
+          </button>
+          <button
+            type="button"
+            title="Switch light parchment or dark obsidian skin"
+            onClick={() => setDarkTheme((v) => !v)}
+          >
+            {darkTheme ? "Light" : "Dark"}
+          </button>
+        </div>
       </nav>
 
       <main className="workspace">
         {tab === "city" && (
           <>
-            <section className="canvas-pane">
-              <CityCanvas
-                city={city}
-                selected={selected}
-                onSelect={(x, y) => setSelected({ x, y })}
-              />
-              <div className="canvas-hint">Click tile to build/upgrade · Drag to pan · Scroll to zoom</div>
-            </section>
             <aside className="sidebar">
+              <div className="sidebar-tabs">
+                <button
+                  type="button"
+                  className={sidebarTab === "build" ? "active" : ""}
+                  onClick={() => setSidebarTab("build")}
+                >
+                  Build Info
+                </button>
+                <button
+                  type="button"
+                  className={sidebarTab === "queues" ? "active" : ""}
+                  onClick={() => setSidebarTab("queues")}
+                >
+                  Queues ({(city.buildQueue?.length ?? 0) + (city.recruitQueue?.length ?? 0)})
+                </button>
+                <button
+                  type="button"
+                  className={sidebarTab === "army" ? "active" : ""}
+                  onClick={() => setSidebarTab("army")}
+                >
+                  Army ({rates.usedUnitSpace}/{rates.maxUnitSpace})
+                </button>
+              </div>
+
               <div className="sidebar-scroll">
-                {!selectedTile ? (
+                {sidebarTab === "queues" && (
+                  <>
+                    <BuildQueueCard
+                      title="Construction Queue"
+                      orders={city.buildQueue ?? []}
+                      nowTick={nowTick}
+                      buildSpeedPercent={rates.buildSpeedPercent}
+                      emptyText="No active construction. Select an empty tile or building to queue one."
+                      compact
+                      onCancel={(id) => void handleCancelBuild(id)}
+                    />
+                    <RecruitQueueCard
+                      title="Recruitment Queue"
+                      orders={city.recruitQueue ?? []}
+                      nowTick={nowTick}
+                      emptyText="No troops training. Use the Army tab to recruit units."
+                      compact
+                      onCancel={(id) => void handleCancelRecruit(id)}
+                    />
+                    {snapshot.marches.length > 0 && (
+                      <div className="card">
+                        <h4>Command Summary ({snapshot.marches.length})</h4>
+                        {snapshot.marches.map((m) => (
+                          <div key={m.id} className="row-between" style={{ fontSize: 12 }}>
+                            <span>{m.phase === "returning" ? "↩ " : "⚔ "}{m.targetName}</span>
+                            <span className={`badge ${m.phase === "returning" ? "win" : ""}`}>
+                              {Math.max(0, Math.ceil((m.arrivesAt - nowTick) / 1000))}s
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {sidebarTab === "army" && (
+                  <div className="card">
+                    <div className="row-between">
+                      <h4>Garrison &amp; Upkeep</h4>
+                      <span className="badge">{rates.usedUnitSpace}/{rates.maxUnitSpace}</span>
+                    </div>
+                    <p>Food upkeep: {Math.round(rates.foodUpkeepPerMinute)}/min</p>
+                    <div className="build-list" style={{ gridTemplateColumns: "1fr" }}>
+                      {UNIT_IDS.filter((id) => hasBuilding(city, UNIT_DEFINITIONS[id].requiredBuilding)).map((uid) => (
+                        <div key={uid} className="row-between" style={{ fontSize: 12 }}>
+                          <span><strong>{UNIT_DEFINITIONS[uid].name}</strong> ({city.army[uid] ?? 0})</span>
+                          <button type="button" className="primary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => void handleRecruit(uid)}>
+                            +5
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <button type="button" onClick={() => setTab("army")}>Open Full Recruitment</button>
+                  </div>
+                )}
+
+                {sidebarTab === "build" && (
+                  <>
+                    {(city.buildQueue?.length ?? 0) > 0 && (
+                      <BuildQueueCard
+                        title="Building Queue"
+                        orders={city.buildQueue!}
+                        nowTick={nowTick}
+                        buildSpeedPercent={rates.buildSpeedPercent}
+                        compact
+                        onCancel={(id) => void handleCancelBuild(id)}
+                      />
+                    )}
+                    {!selectedTile ? (
                   <div className="card">
                     <h3>City Overview</h3>
                     <p>
@@ -520,7 +702,22 @@ export default function App() {
                   (() => {
                     const def = BUILDING_DEFINITIONS[selectedTile.type as BuildingType];
                     const nextCost = def.costs[selectedTile.level + 1];
-                    const bonusPct = getTileBonusPercent(city.tiles, selectedTile);
+                    const bd = getTileBonusBreakdown(city.tiles, selectedTile);
+                    const curProd = def.production[selectedTile.level];
+                    const nextProd = def.production[selectedTile.level + 1];
+                    const fmtProd = (p?: typeof curProd) => {
+                      if (!p) return null;
+                      const parts: string[] = [];
+                      if (p.wood) parts.push(`${p.wood} Wood`);
+                      if (p.stone) parts.push(`${p.stone} Stone`);
+                      if (p.iron) parts.push(`${p.iron} Iron`);
+                      if (p.food) parts.push(`${p.food} Food`);
+                      if (p.gold) parts.push(`${p.gold} Gold`);
+                      if (p.research) parts.push(`${p.research} RP`);
+                      return parts.length ? `${parts.join(", ")}/m` : null;
+                    };
+                    const curProdText = fmtProd(curProd);
+                    const nextProdText = fmtProd(nextProd);
                     const portrait = BUILDING_PORTRAITS[def.type];
                     return (
                       <div className="card">
@@ -531,9 +728,27 @@ export default function App() {
                         {portrait && <img src={portrait} alt={def.name} className="bldg-medallion" />}
                         <p>{def.description}</p>
                         <div className="cost-row">
-                          <span>Efficiency: <strong>{bonusPct}%</strong></span>
+                          <span>Efficiency: <strong>{bd.totalBonus}%</strong></span>
                           <span>Score: <strong>{def.score[selectedTile.level] ?? 0}</strong></span>
                         </div>
+                        {(curProdText || bd.naturalCount > 0 || bd.cottageCount > 0 || bd.bonusBuildingBonus > 0) && (
+                          <div style={{ fontSize: 12, background: "rgba(95,79,59,0.08)", borderRadius: 6, padding: "7px 9px", display: "grid", gap: 3 }}>
+                            {curProdText && <div>Base Output: <strong>{curProdText}</strong></div>}
+                            {nextProdText && <div>Next Level: <strong>{nextProdText}</strong></div>}
+                            {def.bonusResource && (
+                              <div>Adjacent Resources: <strong>{bd.naturalCount}</strong> (+{bd.naturalBonus}%)</div>
+                            )}
+                            {bd.bonusBuildingBonus > 0 && bd.bonusBuildingName && (
+                              <div>{bd.bonusBuildingName}: <strong>+{bd.bonusBuildingBonus}%</strong></div>
+                            )}
+                            {bd.cottageCount > 0 && (
+                              <div>Adjacent Cottages: <strong>{bd.cottageCount}</strong> (+{bd.cottageBonus}%)</div>
+                            )}
+                            {def.isMilitary && (
+                              <div>Army Space Bonus: <strong>+{selectedTile.level * 25}</strong></div>
+                            )}
+                          </div>
+                        )}
                         {nextCost ? (
                           <>
                             <p>Next level cost: {fmtCost(nextCost)}</p>
@@ -553,42 +768,70 @@ export default function App() {
                     );
                   })()
                 )}
+                  </>
+                )}
               </div>
 
               <div className="chat-box">
-                <div className="chat-messages">
-                  {snapshot.chat.length === 0 ? (
-                    <span style={{ color: "var(--muted)" }}>No messages yet. Say hello!</span>
-                  ) : (
-                    snapshot.chat.map((m) => (
-                      <div key={m.id}>
-                        <span className="author">{m.authorName}:</span> {m.text}
-                      </div>
-                    ))
-                  )}
+                <div className="row-between">
+                  <strong style={{ fontSize: 12, color: "var(--gold-bright)" }}>Realm Chat ({snapshot.chat.length})</strong>
+                  <button
+                    type="button"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => setChatMinimized((v) => !v)}
+                  >
+                    {chatMinimized ? "Expand" : "Minimize"}
+                  </button>
                 </div>
-                <form className="chat-form" onSubmit={handleChat}>
-                  <input
-                    id="realm-chat-input"
-                    name="chat"
-                    placeholder="Realm chat..."
-                    value={chatText}
-                    onChange={(e) => setChatText(e.target.value)}
-                  />
-                  <button type="submit">Send</button>
-                </form>
+                {!chatMinimized && (
+                  <>
+                    <div className="chat-messages">
+                      {snapshot.chat.length === 0 ? (
+                        <span style={{ color: "var(--ink-muted)" }}>No messages yet. Say hello!</span>
+                      ) : (
+                        snapshot.chat.map((m) => (
+                          <div key={m.id}>
+                            <span className="author">{m.authorName}:</span> {m.text}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <form className="chat-form" onSubmit={handleChat}>
+                      <input
+                        id="realm-chat-input"
+                        name="chat"
+                        placeholder="Realm chat..."
+                        value={chatText}
+                        onChange={(e) => setChatText(e.target.value)}
+                      />
+                      <button type="submit">Send</button>
+                    </form>
+                  </>
+                )}
               </div>
             </aside>
+            <section className="canvas-pane">
+              <CityCanvas
+                city={city}
+                selected={selected}
+                showLevelBadges={showLevelBadges}
+                onSelect={(x, y) => setSelected({ x, y })}
+              />
+              <div className="canvas-hint">Click tile to build/upgrade · Drag to pan · Scroll to zoom</div>
+            </section>
           </>
         )}
 
         {tab === "army" && (
           <section className="full-panel">
             <div className="card">
-              <h3>Current Garrison &amp; Food Upkeep</h3>
+              <div className="row-between">
+                <h3>Current Garrison &amp; Food Upkeep</h3>
+                <span className="badge">Army Space {rates.usedUnitSpace}/{rates.maxUnitSpace}</span>
+              </div>
               <p>
-                Upkeep: {Math.round(rates.foodUpkeepPerMinute)} Food/min. Build Barracks, Training Ground, Stables,
-                or Arcane Spire to unlock stronger units.
+                Upkeep: {Math.round(rates.foodUpkeepPerMinute)} Food/min. Build or upgrade Barracks, Training Ground,
+                Stables, Cityguard House, or Arcane Spire to unlock units and raise Max Units (+25/lvl).
               </p>
               <div className="cost-row">
                 {UNIT_IDS.filter((id) => (city.army[id] ?? 0) > 0).map((id) => (
@@ -598,6 +841,14 @@ export default function App() {
                 ))}
               </div>
             </div>
+            {(city.recruitQueue?.length ?? 0) > 0 && (
+              <RecruitQueueCard
+                title="Training Queue"
+                orders={city.recruitQueue!}
+                nowTick={nowTick}
+                onCancel={(id) => void handleCancelRecruit(id)}
+              />
+            )}
             <div className="grid-cards">
               {UNIT_IDS.map((uid) => {
                 const def = UNIT_DEFINITIONS[uid];
@@ -693,153 +944,171 @@ export default function App() {
         )}
 
         {tab === "world" && (
-          <section className="full-panel">
-            <div className="card world-map-card">
-              <div className="row-between">
-                <h3>Realm World Map</h3>
-                <span className="badge">Blue Keep = You · Red Keep = AI · Caves = Dungeons</span>
-              </div>
-              <WorldMapCanvas
-                snapshot={snapshot}
-                myCityId={city.id}
-                selected={worldTarget}
-                onSelect={(t) => setWorldTarget(t)}
-              />
-              {worldTarget && (() => {
-                if (worldTarget.type === "dungeon") {
-                  const d = snapshot.dungeons.find((x) => x.id === worldTarget.id);
-                  if (!d) return null;
-                  return (
-                    <div className="row-between selected-banner" style={{ paddingTop: 8 }}>
-                      <span style={{ fontSize: 13 }}>
-                        Selected: <strong>{d.name}</strong> —{" "}
-                        {Object.entries(d.garrison).map(([k, v]) => `${v} ${k}`).join(", ")}
-                      </span>
-                      <button
-                        className="primary"
-                        disabled={d.cleared}
-                        onClick={() => void handleAttack("dungeon", d.id)}
-                      >
-                        {d.cleared ? "Respawning..." : "Raid Selected Dungeon"}
-                      </button>
-                    </div>
-                  );
-                }
-                const c = snapshot.cities.find((x) => x.id === worldTarget.id);
-                if (!c) return null;
-                return (
-                  <div className="row-between selected-banner" style={{ paddingTop: 8 }}>
-                    <span style={{ fontSize: 13 }}>
-                      Selected: <strong>{c.name}</strong> ({c.ownerName}) · Score {fmt(c.score)} · Army {c.armySize}
-                    </span>
-                    {c.id !== city.id ? (
-                      <button className="danger" onClick={() => void handleAttack("city", c.id)}>
-                        Attack Selected City
-                      </button>
-                    ) : (
-                      <span className="badge">Your Capital</span>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
+          <section className="world-full">
+            <WorldMapCanvas
+              snapshot={snapshot}
+              myCityId={city.id}
+              selected={worldTarget}
+              focusTarget={worldFocus}
+              onSelect={(t) => setWorldTarget(t)}
+            />
 
-            <div className="card">
-              <h3>Select Strike Force</h3>
-              <p>Pick how many troops to dispatch on your next dungeon raid or city attack.</p>
-              <div className="cost-row">
-                {UNIT_IDS.filter((id) => id !== "Cityguard" && (city.army[id] ?? 0) > 0).map((id) => (
-                  <label key={id} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    {UNIT_DEFINITIONS[id].name} ({city.army[id]}):
-                    <input
-                      type="number"
-                      min={0}
-                      max={city.army[id] ?? 0}
-                      style={{ width: 68 }}
-                      value={marchDraft[id] ?? 0}
-                      onChange={(e) => setMarchDraft({ ...marchDraft, [id]: Number(e.target.value) })}
-                    />
-                  </label>
-                ))}
-                <button
-                  onClick={() => {
-                    const all: Record<string, number> = {};
-                    for (const id of UNIT_IDS) {
-                      if (id !== "Cityguard" && (city.army[id] ?? 0) > 0) all[id] = city.army[id]!;
-                    }
-                    setMarchDraft(all);
-                  }}
-                >
-                  Select All
-                </button>
-              </div>
-            </div>
-
-            {snapshot.marches.length > 0 && (
-              <div className="card">
-                <h3>Active Marches</h3>
-                {snapshot.marches.map((m) => (
-                  <div key={m.id} className="row-between" style={{ fontSize: 13 }}>
-                    <span>
-                      {m.sourceCityName} → <strong>{m.targetName}</strong>
-                    </span>
-                    <span className="badge">
-                      Arrives in {Math.max(0, Math.ceil((m.arrivesAt - Date.now()) / 1000))}s
-                    </span>
+            {/* Floating Left Quick-Jump & Active Marches Overlay */}
+            <div className="world-overlay-left">
+              {snapshot.marches.length > 0 && (
+                <div className="world-panel">
+                  <h4>Active Marches ({snapshot.marches.length})</h4>
+                  <div className="world-quick-list">
+                    {snapshot.marches.map((m) => (
+                      <div key={m.id} className="row-between" style={{ fontSize: 11.5 }}>
+                        <span>
+                          {m.phase === "returning" ? "↩ " : "⚔ "}
+                          {m.targetName}
+                        </span>
+                        <span className={`badge ${m.phase === "returning" ? "win" : ""}`}>
+                          {Math.max(0, Math.ceil((m.arrivesAt - nowTick) / 1000))}s
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-
-            <h3 className="section-heading">Dungeons ({snapshot.dungeons.length})</h3>
-            <div className="grid-cards">
-              {snapshot.dungeons.map((d) => (
-                <div className="card" key={d.id}>
-                  <div className="row-between">
-                    <h4>{d.name}</h4>
-                    <span className={`badge ${d.cleared ? "win" : ""}`}>
-                      {d.cleared ? "Cleared" : d.type}
-                    </span>
-                  </div>
-                  <p>
-                    Garrison:{" "}
-                    {Object.entries(d.garrison)
-                      .map(([k, v]) => `${v} ${k}`)
-                      .join(", ")}
-                  </p>
-                  <div className="cost-row">Loot: {fmtCost(d.loot)}</div>
-                  <button
-                    className="primary"
-                    disabled={d.cleared}
-                    onClick={() => void handleAttack("dungeon", d.id)}
-                  >
-                    {d.cleared ? "Respawning..." : "Launch Raid"}
-                  </button>
                 </div>
-              ))}
+              )}
+
+              <div className="world-panel">
+                <h4>Cities ({snapshot.cities.length})</h4>
+                <div className="world-quick-list" style={{ maxHeight: 130 }}>
+                  {snapshot.cities.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`world-quick-item ${worldTarget?.type === "city" && worldTarget.id === c.id ? "active" : ""}`}
+                      onClick={() => {
+                        setWorldTarget({ type: "city", id: c.id });
+                        setWorldFocus({ type: "city", id: c.id });
+                      }}
+                    >
+                      <span>{c.id === city.id ? "★ " : ""}{c.name}</span>
+                      <span className="badge">{c.id === city.id ? "You" : c.isAI ? "AI" : "P"}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="world-panel">
+                <h4>Dungeons ({snapshot.dungeons.filter((d) => !d.cleared).length} active)</h4>
+                <div className="world-quick-list">
+                  {[...snapshot.dungeons]
+                    .sort((a, b) => Number(a.cleared) - Number(b.cleared) || a.level - b.level)
+                    .map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        className={`world-quick-item ${worldTarget?.type === "dungeon" && worldTarget.id === d.id ? "active" : ""}`}
+                        onClick={() => {
+                          setWorldTarget({ type: "dungeon", id: d.id });
+                          setWorldFocus({ type: "dungeon", id: d.id });
+                        }}
+                      >
+                        <span>{d.type}</span>
+                        <span className={`badge ${d.cleared ? "win" : ""}`}>
+                          {d.cleared ? "✓" : `Lv.${d.level}${d.progress ? ` · ${d.progress}%` : ""}`}
+                        </span>
+                      </button>
+                    ))}
+                </div>
+              </div>
             </div>
 
-            <h3 className="section-heading">Cities (AI &amp; Players)</h3>
-            <div className="grid-cards">
-              {snapshot.cities.map((c) => (
-                <div className="card" key={c.id}>
-                  <div className="row-between">
-                    <h4>{c.name}</h4>
-                    <span className="badge">{c.isAI ? `AI (${c.aiDifficulty})` : "Player"}</span>
-                  </div>
-                  <p>
-                    Lord: {c.ownerName} · Score: {fmt(c.score)} · Army: {c.armySize}
-                  </p>
-                  {c.id !== city.id ? (
-                    <button className="danger" onClick={() => void handleAttack("city", c.id)}>
-                      Attack City
+            {/* Floating Bottom-Center Target & Strike Force Dock */}
+            {worldTarget && (() => {
+              const selectableUnits = UNIT_IDS.filter((id) => id !== "Cityguard" && (city.army[id] ?? 0) > 0);
+              const strikeForceRow = (
+                <div className="cost-row" style={{ alignItems: "center" }}>
+                  {selectableUnits.map((id) => (
+                    <label key={id} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+                      {UNIT_DEFINITIONS[id].name} ({city.army[id]}):
+                      <input
+                        type="number"
+                        min={0}
+                        max={city.army[id] ?? 0}
+                        style={{ width: 58, padding: "4px 6px" }}
+                        value={marchDraft[id] ?? 0}
+                        onChange={(e) => setMarchDraft({ ...marchDraft, [id]: Number(e.target.value) })}
+                      />
+                    </label>
+                  ))}
+                  {selectableUnits.length > 0 && (
+                    <button
+                      type="button"
+                      style={{ padding: "4px 9px", fontSize: 11.5 }}
+                      onClick={() => {
+                        const all: Record<string, number> = {};
+                        for (const id of selectableUnits) all[id] = city.army[id]!;
+                        setMarchDraft(all);
+                      }}
+                    >
+                      Select All
                     </button>
-                  ) : (
-                    <span className="badge">Your Capital</span>
                   )}
                 </div>
-              ))}
-            </div>
+              );
+
+              if (worldTarget.type === "dungeon") {
+                const d = snapshot.dungeons.find((x) => x.id === worldTarget.id);
+                if (!d) return null;
+                return (
+                  <div className="world-target-dock">
+                    <div className="row-between">
+                      <h4>{d.name}</h4>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <span className={`badge ${d.cleared ? "win" : ""}`}>{d.cleared ? "Cleared" : d.type}</span>
+                        <button type="button" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setWorldTarget(null)}>✕</button>
+                      </div>
+                    </div>
+                    <div className="cost-row">
+                      <span><strong>Garrison:</strong> {Object.entries(d.garrison).map(([k, v]) => `${v} ${k}`).join(", ")}</span>
+                      <span><strong>Loot:</strong> {fmtCost(d.loot)}</span>
+                      <span><strong>Progress:</strong> {d.cleared ? "100%" : `${d.progress ?? 0}%`}</span>
+                    </div>
+                    {!d.cleared && strikeForceRow}
+                    <button
+                      className="primary"
+                      disabled={d.cleared}
+                      onClick={() => void handleAttack("dungeon", d.id)}
+                    >
+                      {d.cleared ? "Respawning..." : "Launch Raid"}
+                    </button>
+                  </div>
+                );
+              }
+
+              const c = snapshot.cities.find((x) => x.id === worldTarget.id);
+              if (!c) return null;
+              return (
+                <div className="world-target-dock">
+                  <div className="row-between">
+                    <h4>{c.name}</h4>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <span className="badge">{c.id === city.id ? "Your Capital" : c.isAI ? `AI (${c.aiDifficulty})` : "Player"}</span>
+                      <button type="button" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setWorldTarget(null)}>✕</button>
+                    </div>
+                  </div>
+                  <div className="cost-row">
+                    <span>Lord: <strong>{c.ownerName}</strong></span>
+                    <span>Score: <strong>{fmt(c.score)}</strong></span>
+                    <span>Army: <strong>{c.armySize}</strong></span>
+                  </div>
+                  {c.id !== city.id && (
+                    <>
+                      {strikeForceRow}
+                      <button className="danger" onClick={() => void handleAttack("city", c.id)}>
+                        Attack City
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </section>
         )}
 
@@ -867,7 +1136,15 @@ export default function App() {
                     {r.defender.initialTotal} survived (DEF {r.defender.effectiveDefense})
                   </p>
                   {r.outcome === "victory" && (
-                    <div className="cost-row">Loot: {fmtCost(r.loot)}</div>
+                    <div className="cost-row">
+                      <span>Loot: {fmtCost(r.loot)}</span>
+                      {typeof r.carryCapacity === "number" && (
+                        <span>Carry Cap: {fmt(r.carryCapacity)}</span>
+                      )}
+                      {typeof r.dungeonProgress === "number" && (
+                        <span>Dungeon Progress: {r.dungeonProgress}%</span>
+                      )}
+                    </div>
                   )}
                 </div>
               ))

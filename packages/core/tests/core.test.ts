@@ -48,12 +48,18 @@ describe("Reign of Epochs core simulation", () => {
     city.tiles[2][3] = { x: 3, y: 2, type: "RESSOURCE_FOREST", level: 0 };
     city.tiles[2][1] = { x: 1, y: 2, type: "RESSOURCE_FOREST", level: 0 };
     city.tiles[1][2] = { x: 2, y: 1, type: "BUILDING_SAWMILL", level: 1 };
+    city.tiles[3][2] = { x: 2, y: 3, type: "EMPTY", level: 0 };
+    // Clear diagonals around (2,2) so random clusters don't affect exact math
+    city.tiles[1][1] = { x: 1, y: 1, type: "EMPTY", level: 0 };
+    city.tiles[1][3] = { x: 3, y: 1, type: "EMPTY", level: 0 };
+    city.tiles[3][1] = { x: 1, y: 3, type: "EMPTY", level: 0 };
+    city.tiles[3][3] = { x: 3, y: 3, type: "EMPTY", level: 0 };
 
-    // 100 base + 50 first forest + 40 second forest + 30 sawmill lv1 = 220%
-    expect(getTileBonusPercent(city.tiles, city.tiles[2][2])).toBe(220);
+    // Original LoU multiplicative order: (100 + 50 + 40) * 1.30 = 247%
+    expect(getTileBonusPercent(city.tiles, city.tiles[2][2])).toBe(247);
   });
 
-  it("builds, upgrades, researches, and recruits cleanly", () => {
+  it("builds, upgrades, researches, and recruits cleanly", async () => {
     const city = createInitialCity({
       id: "city-ops",
       worldId: "w1",
@@ -70,12 +76,13 @@ describe("Reign of Epochs core simulation", () => {
     city.resources.gold = 5000;
     city.resources.research = 5000;
 
-    // find an empty tile
+    const { isCityWallTile } = await import("../src/index.js");
+    // find an empty non-wall tile
     let ex = 0;
     let ey = 0;
     outer: for (let y = 0; y < city.gridSize; y++) {
       for (let x = 0; x < city.gridSize; x++) {
-        if (city.tiles[y][x].type === "EMPTY") {
+        if (!isCityWallTile(x, y, city.gridSize) && city.tiles[y][x].type === "EMPTY") {
           ex = x;
           ey = y;
           break outer;
@@ -84,24 +91,31 @@ describe("Reign of Epochs core simulation", () => {
     }
 
     expect(buildOnTile(city, ex, ey, "BUILDING_RESEARCH_CENTER", 1000).ok).toBe(true);
-    expect(upgradeResearch(city, "Wood", 1000).ok).toBe(true);
+    expect(city.buildQueue?.length).toBe(1);
+    applyOfflineProgress(city, 1000 + 10_000);
+    expect(city.buildQueue?.length ?? 0).toBe(0);
+    expect(upgradeResearch(city, "Wood", 11_000).ok).toBe(true);
     expect(city.research.Wood).toBe(1);
-    expect(upgradeTile(city, ex, ey, 1000).ok).toBe(true);
+    expect(upgradeTile(city, ex, ey, 11_000).ok).toBe(true);
+    applyOfflineProgress(city, 11_000 + 20_000);
     expect(city.tiles[ey][ex].level).toBe(2);
 
-    // find another empty tile for Barracks
+    // find another empty non-wall tile for Barracks
     outer2: for (let y = 0; y < city.gridSize; y++) {
       for (let x = 0; x < city.gridSize; x++) {
-        if (city.tiles[y][x].type === "EMPTY") {
+        if (!isCityWallTile(x, y, city.gridSize) && city.tiles[y][x].type === "EMPTY") {
           ex = x;
           ey = y;
           break outer2;
         }
       }
     }
-    expect(buildOnTile(city, ex, ey, "BUILDING_BARRACK", 1000).ok).toBe(true);
+    expect(buildOnTile(city, ex, ey, "BUILDING_BARRACK", 31_000).ok).toBe(true);
+    applyOfflineProgress(city, 31_000 + 10_000);
     const beforeRangers = city.army.Ranger ?? 0;
-    expect(recruitUnits(city, "Ranger", 10, 1000).ok).toBe(true);
+    expect(recruitUnits(city, "Ranger", 10, 41_000).ok).toBe(true);
+    expect(city.recruitQueue?.length).toBe(1);
+    applyOfflineProgress(city, 41_000 + 20_000);
     expect(city.army.Ranger).toBe(beforeRangers + 10);
     expect(calculateCityRates(city).buildingCount).toBeGreaterThan(4);
   });
@@ -199,5 +213,126 @@ describe("Reign of Epochs core simulation", () => {
         expect(Math.hypot(r.worldX - c.x, r.worldY - c.y)).toBeGreaterThanOrEqual(2);
       }
     }
+  });
+
+  it("enforces unbuildable 19x19 district wall mask tiles", async () => {
+    const { isCityWallTile } = await import("../src/index.js");
+    const city = createInitialCity({
+      id: "city-walls",
+      worldId: "w1",
+      ownerId: "u1",
+      ownerName: "Alice",
+      name: "Wallkeep",
+      worldX: 50,
+      worldY: 50,
+    });
+    expect(isCityWallTile(0, 0)).toBe(true);
+    expect(isCityWallTile(9, 0)).toBe(true); // radial divider wall
+    expect(isCityWallTile(6, 4)).toBe(true); // inner octagonal wall
+    expect(isCityWallTile(9, 9)).toBe(false); // Town Hall center
+
+    const res = buildOnTile(city, 0, 0, "BUILDING_WOODCUTTER");
+    expect(res.ok).toBe(false);
+  });
+
+  it("applies Townhouse cottage adjacency bonus and enforces Max Units cap", async () => {
+    const { getTileBonusBreakdown, getCityUnitCap } = await import("../src/index.js");
+    const city = createInitialCity({
+      id: "city-cap",
+      worldId: "w1",
+      ownerId: "u1",
+      ownerName: "Alice",
+      name: "Capkeep",
+      worldX: 50,
+      worldY: 50,
+      nowMs: 1000,
+    });
+    city.tiles[7][7] = { x: 7, y: 7, type: "BUILDING_WOODCUTTER", level: 1 };
+    city.tiles[7][6] = { x: 6, y: 7, type: "BUILDING_TOWNHOUSE", level: 1 };
+    // Clear all other 8-way neighbors around (7,7) for deterministic test
+    for (const [nx, ny] of [[7,6],[8,6],[8,7],[8,8],[7,8],[6,8],[6,6]]) {
+      city.tiles[ny][nx] = { x: nx, y: ny, type: "EMPTY", level: 0 };
+    }
+
+    const bd = getTileBonusBreakdown(city.tiles, city.tiles[7][7]);
+    expect(bd.cottageCount).toBe(1);
+    expect(bd.cottageBonus).toBe(10);
+    expect(bd.totalBonus).toBe(110);
+
+    // Base 30 + Town Hall Lv.1 (10) = 40 space; starter army uses 18 space
+    expect(getCityUnitCap(city)).toBe(40);
+    city.tiles[8][8] = { x: 8, y: 8, type: "BUILDING_BARRACK", level: 1 };
+    expect(getCityUnitCap(city)).toBe(65);
+    city.resources.wood = 50000;
+    expect(recruitUnits(city, "Ranger", 100, 1000).ok).toBe(false);
+  });
+
+  it("handles queue cancels with 100% refund, demolish race, cottage build speed, and dungeon carry cap", async () => {
+    const {
+      cancelBuildOrder,
+      cancelRecruitOrder,
+      demolishTile,
+      getCityBuildSpeedPercent,
+      getArmyCarryCapacity,
+      spawnFieldsAroundFarm,
+    } = await import("../src/index.js");
+    const city = createInitialCity({
+      id: "city-q",
+      worldId: "w1",
+      ownerId: "u1",
+      ownerName: "Alice",
+      name: "Queuekeep",
+      worldX: 50,
+      worldY: 50,
+      nowMs: 1000,
+    });
+    city.resources = { wood: 5000, stone: 5000, iron: 5000, food: 5000, gold: 5000, research: 5000 };
+
+    // Cottage build speed bonus (starter Townhouse Lv.1 = 108%)
+    expect(getCityBuildSpeedPercent(city)).toBeGreaterThanOrEqual(108);
+
+    // Cancel build refunds 100%
+    const woodBefore = city.resources.wood;
+    expect(buildOnTile(city, 7, 7, "BUILDING_WOODCUTTER", 1000).ok).toBe(true);
+    const buildId = city.buildQueue![0].id;
+    expect(cancelBuildOrder(city, buildId, 1100).ok).toBe(true);
+    expect(city.resources.wood).toBe(woodBefore);
+
+    // Demolishing a tile with a queued upgrade removes the upgrade order (no resurrection!)
+    city.tiles[7][7] = { x: 7, y: 7, type: "BUILDING_WOODCUTTER", level: 1 };
+    expect(upgradeTile(city, 7, 7, 1200).ok).toBe(true);
+    expect(demolishTile(city, 7, 7, 1300).ok).toBe(true);
+    expect(city.buildQueue?.length ?? 0).toBe(0);
+    applyOfflineProgress(city, 60_000);
+    expect(city.tiles[7][7].type).toBe("EMPTY");
+
+    // Cancel recruit refunds 100%
+    city.tiles[8][8] = { x: 8, y: 8, type: "BUILDING_BARRACK", level: 1 };
+    applyOfflineProgress(city, 61_000);
+    const woodRecBefore = city.resources.wood;
+    expect(recruitUnits(city, "Ranger", 5, 61_000).ok).toBe(true);
+    const recId = city.recruitQueue![0].id;
+    expect(cancelRecruitOrder(city, recId, 61_000).ok).toBe(true);
+    expect(city.resources.wood).toBe(woodRecBefore);
+
+    // Farm sprouts fields without overwriting wall tiles
+    city.tiles[3][6] = { x: 6, y: 3, type: "BUILDING_FARM", level: 1 };
+    city.tiles[3][5] = { x: 5, y: 3, type: "EMPTY", level: 0 };
+    spawnFieldsAroundFarm(city, 6, 3);
+    expect(city.tiles[4][6].type).not.toBe("RESSOURCE_FIELDS"); // (6,4) is inner octagonal wall!
+
+    // Carry capacity & dungeon progress
+    expect(getArmyCarryCapacity({ Ranger: 10 })).toBe(600);
+    const dungeon = generateWorldDungeons("w-cap")[0];
+    const r = resolveDungeonBattle({
+      reportId: "r-cap",
+      worldId: "w-cap",
+      ownerId: "u1",
+      attackerCityName: "Queuekeep",
+      attackerArmy: { Knight: 5, Ranger: 10 },
+      dungeon,
+    });
+    expect(r.carryCapacity).toBeGreaterThanOrEqual(0);
+    expect(r.dungeonProgress).toBeDefined();
   });
 });

@@ -7,6 +7,8 @@ import {
   buildOnTile,
   BUILDING_TYPES,
   calculateCityRates,
+  cancelBuildOrder,
+  cancelRecruitOrder,
   demolishTile,
   recruitUnits,
   RESEARCH_IDS,
@@ -28,15 +30,49 @@ engine.start();
 
 const app = Fastify({ logger: true });
 
+const allowedOrigins = process.env.CORS_ORIGINS
+  ? process.env.CORS_ORIGINS.split(",").map((s) => s.trim())
+  : ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3002", "http://127.0.0.1:3002"];
+
 await app.register(cors, {
-  origin: true,
+  origin: (origin, cb) => {
+    if (!origin || allowedOrigins.includes(origin)) cb(null, true);
+    else cb(null, false);
+  },
   credentials: true,
 });
 await app.register(websocket);
 
+// Lightweight in-memory rate limiter for auth endpoints (anti-brute-force)
+const authBuckets = new Map<string, { count: number; resetAt: number }>();
+function checkAuthRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const bucket = authBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    authBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (bucket.count >= 25) return false;
+  bucket.count++;
+  return true;
+}
+
+function canAccessWorld(worldId: string, userId: string): { ok: true } | { ok: false; code: 403 | 404; error: string } {
+  const world = db.getWorld(worldId);
+  if (!world) return { ok: false, code: 404, error: "World not found." };
+  if (world.mode === "singleplayer" && world.owner_id !== userId) {
+    return { ok: false, code: 403, error: "Access denied to this single-player realm." };
+  }
+  return { ok: true };
+}
+
+function getBearerToken(authHeader?: string): string {
+  if (!authHeader) return "";
+  return authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+}
+
 function getAuthedUser(authHeader?: string): UserRow | undefined {
-  if (!authHeader) return undefined;
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+  const token = getBearerToken(authHeader);
   if (!token) return undefined;
   return db.getUserByToken(token);
 }
@@ -45,6 +81,9 @@ app.get("/api/health", async () => ({ ok: true, serverTime: Date.now() }));
 
 // --- Auth ---
 app.post("/api/auth/register", async (req, reply) => {
+  if (!checkAuthRateLimit(req.ip)) {
+    return reply.code(429).send({ error: "Too many auth attempts. Please wait a minute." });
+  }
   const schema = z.object({
     username: z.string().min(2).max(24),
     email: z.string().email(),
@@ -78,6 +117,9 @@ app.post("/api/auth/register", async (req, reply) => {
 });
 
 app.post("/api/auth/login", async (req, reply) => {
+  if (!checkAuthRateLimit(req.ip)) {
+    return reply.code(429).send({ error: "Too many auth attempts. Please wait a minute." });
+  }
   const schema = z.object({
     email: z.string().email(),
     password: z.string().min(1),
@@ -94,6 +136,12 @@ app.post("/api/auth/login", async (req, reply) => {
   db.createSession(token, user.id, Date.now());
   engine.ensureUserCity(DEFAULT_WORLD_ID, user.id, user.username);
   return { token, user: { id: user.id, username: user.username, email: user.email } };
+});
+
+app.post("/api/auth/logout", async (req) => {
+  const token = getBearerToken(req.headers.authorization);
+  if (token) db.deleteSession(token);
+  return { ok: true };
 });
 
 app.get("/api/auth/me", async (req, reply) => {
@@ -125,8 +173,8 @@ app.get("/api/worlds/:worldId/state", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
-  const world = db.getWorld(worldId);
-  if (!world) return reply.code(404).send({ error: "World not found." });
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
 
   const city = engine.ensureUserCity(worldId, user.id, user.username);
   const { rates, elapsedMs } = applyOfflineProgress(city, Date.now());
@@ -145,6 +193,8 @@ app.post("/api/worlds/:worldId/city/build", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({
     x: z.number().int(),
     y: z.number().int(),
@@ -165,6 +215,8 @@ app.post("/api/worlds/:worldId/city/upgrade", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({ x: z.number().int(), y: z.number().int() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid upgrade request." });
@@ -181,6 +233,8 @@ app.post("/api/worlds/:worldId/city/demolish", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({ x: z.number().int(), y: z.number().int() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid demolish request." });
@@ -197,6 +251,8 @@ app.post("/api/worlds/:worldId/city/research", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({
     researchId: z.enum(RESEARCH_IDS as [ResearchId, ...ResearchId[]]),
   });
@@ -214,6 +270,8 @@ app.post("/api/worlds/:worldId/city/recruit", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({
     unitId: z.enum(UNIT_IDS as [UnitId, ...UnitId[]]),
     quantity: z.number().int().min(1).max(10000),
@@ -229,11 +287,49 @@ app.post("/api/worlds/:worldId/city/recruit", async (req, reply) => {
   return { city, rates: calculateCityRates(city) };
 });
 
+app.post("/api/worlds/:worldId/city/build/cancel", async (req, reply) => {
+  const user = getAuthedUser(req.headers.authorization);
+  if (!user) return reply.code(401).send({ error: "Unauthorized" });
+  const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
+  const schema = z.object({ orderId: z.string().min(1) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid cancel request." });
+
+  const city = engine.ensureUserCity(worldId, user.id, user.username);
+  const res = cancelBuildOrder(city, parsed.data.orderId, Date.now());
+  if (!res.ok) return reply.code(400).send({ error: res.error });
+  db.saveCity(city);
+  engine.broadcast(worldId, { type: "world_update" });
+  return { city, rates: calculateCityRates(city) };
+});
+
+app.post("/api/worlds/:worldId/city/recruit/cancel", async (req, reply) => {
+  const user = getAuthedUser(req.headers.authorization);
+  if (!user) return reply.code(401).send({ error: "Unauthorized" });
+  const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
+  const schema = z.object({ orderId: z.string().min(1) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid cancel request." });
+
+  const city = engine.ensureUserCity(worldId, user.id, user.username);
+  const res = cancelRecruitOrder(city, parsed.data.orderId, Date.now());
+  if (!res.ok) return reply.code(400).send({ error: res.error });
+  db.saveCity(city);
+  engine.broadcast(worldId, { type: "world_update" });
+  return { city, rates: calculateCityRates(city) };
+});
+
 // --- Marches (Dungeon Combat & PvP) ---
 app.post("/api/worlds/:worldId/marches", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({
     targetType: z.enum(["dungeon", "city"]),
     targetId: z.string().min(1),
@@ -264,6 +360,8 @@ app.post("/api/worlds/:worldId/chat", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
   if (!user) return reply.code(401).send({ error: "Unauthorized" });
   const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
   const schema = z.object({ text: z.string().min(1).max(400) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return reply.code(400).send({ error: "Message cannot be empty." });
@@ -282,8 +380,13 @@ app.get("/ws/:worldId", { websocket: true }, (socket, req) => {
     socket.close(1008, "Unauthorized");
     return;
   }
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) {
+    socket.close(1008, access.error);
+    return;
+  }
 
-  const unsubscribe = engine.subscribe(worldId, (event) => {
+  const unsubscribe = engine.subscribe(worldId, user.id, (event) => {
     try {
       socket.send(JSON.stringify(event));
     } catch {

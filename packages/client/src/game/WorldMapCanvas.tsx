@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Application, Assets, Container, Graphics, Text, TextStyle, Texture, TilingSprite } from "pixi.js";
-import type { WorldResourceNode, WorldSnapshot } from "@roe/core";
+import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, Texture, TilingSprite } from "pixi.js";
+import type { WorldSnapshot } from "@roe/core";
 
 interface SelectedTarget {
   type: "dungeon" | "city";
@@ -11,13 +11,14 @@ interface Props {
   snapshot: WorldSnapshot;
   myCityId: string;
   selected: SelectedTarget | null;
+  focusTarget?: SelectedTarget | null;
   onSelect: (target: SelectedTarget) => void;
 }
 
 const TILE_PX = 64;
 const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 1.0;
-const DEFAULT_ZOOM = 0.6;
+const MAX_ZOOM = 1.05;
+const DEFAULT_ZOOM = 0.65;
 const MINIMAP_SIZE = 156;
 
 const labelStyle = new TextStyle({
@@ -25,7 +26,7 @@ const labelStyle = new TextStyle({
   fontWeight: "700",
   fill: 0xfbf2d6,
   fontFamily: "Georgia, serif",
-  dropShadow: { color: 0x000000, alpha: 0.9, distance: 1.3, blur: 2 },
+  dropShadow: { color: 0x000000, alpha: 0.92, distance: 1.4, blur: 2 },
 });
 
 const badgeStyle = new TextStyle({
@@ -35,99 +36,26 @@ const badgeStyle = new TextStyle({
   fontFamily: "system-ui, sans-serif",
 });
 
-function drawResourceNode(g: Graphics, n: WorldResourceNode, px: number, py: number, detail: boolean): void {
-  const s = n.richness === 3 ? 1.25 : n.richness === 2 ? 1.0 : 0.8;
-  switch (n.type) {
-    case "forest":
-      if (!detail) {
-        g.circle(px, py, 10 * s).fill({ color: 0x265423, alpha: 0.85 });
-        return;
-      }
-      g.ellipse(px + 2, py + 11 * s, 18 * s, 8 * s).fill({ color: 0x16220c, alpha: 0.3 });
-      g.poly([px - 9 * s, py - 8 * s, px - 18 * s, py + 9 * s, px + 1 * s, py + 9 * s]).fill(0x1f4d20);
-      g.poly([px + 9 * s, py - 6 * s, px, py + 10 * s, px + 18 * s, py + 10 * s]).fill(0x285e27);
-      g.poly([px, py - 18 * s, px - 12 * s, py + 6 * s, px + 12 * s, py + 6 * s]).fill(0x31702c);
-      break;
-    case "stone":
-      if (!detail) {
-        g.circle(px, py, 8 * s).fill({ color: 0x9aa0a2, alpha: 0.85 });
-        return;
-      }
-      g.ellipse(px + 2, py + 9 * s, 15 * s, 6 * s).fill({ color: 0x16220c, alpha: 0.3 });
-      g.roundRect(px - 14 * s, py - 4 * s, 17 * s, 13 * s, 5).fill(0x787e80);
-      g.roundRect(px - 2 * s, py - 10 * s, 15 * s, 14 * s, 5).fill(0xaab0b3);
-      break;
-    case "iron":
-      if (!detail) {
-        g.circle(px, py, 8 * s).fill({ color: 0xa6673e, alpha: 0.85 });
-        return;
-      }
-      g.ellipse(px + 2, py + 9 * s, 15 * s, 6 * s).fill({ color: 0x16220c, alpha: 0.3 });
-      g.poly([px, py - 13 * s, px + 14 * s, py + 3 * s, px + 7 * s, py + 11 * s, px - 11 * s, py + 9 * s, px - 13 * s, py - 2 * s]).fill(0x52423b);
-      g.circle(px + 4 * s, py - 2 * s, 4.5 * s).fill(0xc98a5f);
-      g.circle(px - 5 * s, py + 3 * s, 3.2 * s).fill(0xa3643b);
-      break;
-    case "fields":
-      g.roundRect(px - 18 * s, py - 11 * s, 36 * s, 22 * s, 6).fill({ color: 0xc9ae49, alpha: detail ? 0.88 : 0.65 });
-      if (detail) {
-        for (let i = -1; i <= 1; i++) {
-          g.rect(px - 13 * s, py + i * 6 * s - 1, 26 * s, 2).fill({ color: 0x947924, alpha: 0.7 });
-        }
-      }
-      break;
-    case "lake":
-      g.ellipse(px, py, 22 * s, 13 * s).fill({ color: 0x9e8f66, alpha: 0.75 });
-      g.ellipse(px, py, 19 * s, 10.5 * s).fill(0x2a6f9c);
-      if (detail) {
-        g.ellipse(px - 5 * s, py - 2 * s, 8 * s, 3 * s).fill({ color: 0x73bde6, alpha: 0.55 });
-      }
-      break;
-  }
-}
+type SpriteBank = Record<string, Texture>;
 
-function drawDungeonCave(g: Graphics, cx: number, cy: number, type: string, cleared: boolean, detail: boolean): void {
-  if (!detail) {
-    g.poly([cx, cy - 16, cx + 16, cy + 12, cx - 16, cy + 12]).fill(
-      cleared ? 0x69b87a : type === "Forest" ? 0x3b8a42 : type === "Hill" ? 0xc29746 : 0xa35a4b
-    );
-    return;
-  }
-  g.ellipse(cx + 2, cy + 13, 24, 10).fill({ color: 0x161b0e, alpha: 0.45 });
-  const moundColor = cleared ? 0x6b6f63 : type === "Forest" ? 0x446330 : type === "Hill" ? 0x8f7a4b : 0x7c756c;
-  const shadeColor = cleared ? 0x4d5047 : type === "Forest" ? 0x2c421e : type === "Hill" ? 0x635432 : 0x524d47;
-  g.poly([cx - 24, cy + 12, cx - 11, cy - 13, cx + 7, cy - 16, cx + 24, cy + 12]).fill(moundColor);
-  g.poly([cx + 2, cy - 15, cx + 7, cy - 16, cx + 24, cy + 12, cx + 4, cy + 12]).fill(shadeColor);
-  g.poly([cx - 24, cy + 12, cx - 11, cy - 13, cx + 7, cy - 16, cx + 24, cy + 12]).stroke({
-    width: 1.5,
-    color: 0x2c2419,
-  });
-  g.roundRect(cx - 8, cy - 2, 16, 14, 6).fill(0x1b1510);
-  const glow = cleared ? 0x69b87a : type === "Forest" ? 0xffb347 : type === "Hill" ? 0xff7043 : 0x5ce1e6;
-  g.circle(cx, cy + 6, cleared ? 3 : 4.5).fill({ color: glow, alpha: cleared ? 0.65 : 0.94 });
-}
+const SPRITE_URLS: Record<string, string> = {
+  forest: "/assets/sprite_forest.png",
+  stone: "/assets/sprite_stone.png",
+  iron: "/assets/sprite_iron.png",
+  fields: "/assets/sprite_fields.png",
+  lake: "/assets/sprite_lake.png",
+  mountain: "/assets/sprite_mountain.png",
+  dungeon: "/assets/sprite_dungeon.png",
+  keep: "/assets/sprite_keep.png",
+};
 
-function drawCityKeep(g: Graphics, cx: number, cy: number, color: number, isMe: boolean, detail: boolean): void {
-  if (!detail) {
-    g.circle(cx, cy, isMe ? 24 : 20).fill(color);
-    g.circle(cx, cy, isMe ? 24 : 20).stroke({ width: 3, color: isMe ? 0xf7da6d : 0x1e160d });
-    return;
-  }
-  g.ellipse(cx + 2, cy + 14, 24, 10).fill({ color: 0x161b0e, alpha: 0.48 });
-  g.roundRect(cx - 19, cy - 4, 38, 19, 4).fill(0xcfc1a3);
-  g.roundRect(cx - 19, cy - 4, 38, 19, 4).stroke({ width: 1.5, color: 0x473623 });
-  g.rect(cx - 10, cy - 12, 20, 17).fill(0xe6d8ba);
-  g.poly([cx - 14, cy - 11, cx, cy - 25, cx + 14, cy - 11]).fill(color);
-  g.poly([cx - 14, cy - 11, cx, cy - 25, cx + 14, cy - 11]).stroke({ width: 1.3, color: 0x2b1e12 });
-  g.rect(cx + 11, cy - 27, 2, 19).fill(0x3a2a1a);
-  g.poly([cx + 13, cy - 27, cx + 25, cy - 21, cx + 13, cy - 15]).fill(isMe ? 0xf2cb5c : color);
-}
-
-export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect }: Props) {
+export default function WorldMapCanvas({ snapshot, myCityId, selected, focusTarget, onSelect }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const appRef = useRef<Application | null>(null);
   const worldRef = useRef<Container | null>(null);
   const dynamicRef = useRef<Container | null>(null);
+  const spritesRef = useRef<SpriteBank>({});
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const snapshotRef = useRef(snapshot);
@@ -144,14 +72,17 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
   const worldSize = snapshot.worldSize || 100;
   const worldPx = worldSize * TILE_PX;
 
-  const clampCamera = useCallback((cx: number, cy: number, zoom: number, viewW: number, viewH: number) => {
-    const minX = viewW - worldPx * zoom;
-    const minY = viewH - worldPx * zoom;
-    return {
-      x: minX > 0 ? minX / 2 : Math.max(minX, Math.min(0, cx)),
-      y: minY > 0 ? minY / 2 : Math.max(minY, Math.min(0, cy)),
-    };
-  }, [worldPx]);
+  const clampCamera = useCallback(
+    (cx: number, cy: number, zoom: number, viewW: number, viewH: number) => {
+      const minX = viewW - worldPx * zoom;
+      const minY = viewH - worldPx * zoom;
+      return {
+        x: minX > 0 ? minX / 2 : Math.max(minX, Math.min(0, cx)),
+        y: minY > 0 ? minY / 2 : Math.max(minY, Math.min(0, cy)),
+      };
+    },
+    [worldPx]
+  );
 
   const drawMinimap = useCallback(() => {
     const canvas = minimapRef.current;
@@ -167,7 +98,6 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
     ctx.fillStyle = "#3f5d29";
     ctx.fillRect(0, 0, MINIMAP_SIZE, MINIMAP_SIZE);
 
-    // subtle terrain clusters
     for (const r of snap.resourceNodes) {
       ctx.fillStyle =
         r.type === "forest" ? "#26471f" :
@@ -177,7 +107,6 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
       ctx.fillRect(r.worldX * scale - 1, r.worldY * scale - 1, 2.5, 2.5);
     }
 
-    // dungeons
     for (const d of snap.dungeons) {
       ctx.fillStyle = d.cleared ? "#69b87a" : "#e8a848";
       ctx.beginPath();
@@ -185,13 +114,11 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
       ctx.fill();
     }
 
-    // cities
     for (const c of snap.cities) {
       ctx.fillStyle = c.id === myCityIdRef.current ? "#4da3ff" : c.isAI ? "#e05045" : "#a870e0";
       ctx.fillRect(c.worldX * scale - 3, c.worldY * scale - 3, 6, 6);
     }
 
-    // camera viewport box
     const cam = camRef.current;
     const vx = (-cam.x / cam.zoom / TILE_PX) * scale;
     const vy = (-cam.y / cam.zoom / TILE_PX) * scale;
@@ -212,81 +139,125 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
     world.position.set(cam.x, cam.y);
     world.scale.set(cam.zoom);
 
-    const viewLeft = -cam.x / cam.zoom - 120;
-    const viewTop = -cam.y / cam.zoom - 120;
-    const viewRight = viewLeft + app.screen.width / cam.zoom + 240;
-    const viewBottom = viewTop + app.screen.height / cam.zoom + 240;
-    const detail = cam.zoom >= 0.42;
+    const viewLeft = -cam.x / cam.zoom - 160;
+    const viewTop = -cam.y / cam.zoom - 160;
+    const viewRight = viewLeft + app.screen.width / cam.zoom + 320;
+    const viewBottom = viewTop + app.screen.height / cam.zoom + 320;
+    const detail = cam.zoom >= 0.4;
+    const bank = spritesRef.current;
 
     dyn.removeChildren();
     const g = new Graphics();
+    const spriteLayer = new Container();
     const snap = snapshotRef.current;
     const now = Date.now();
 
-    // Visible world resource nodes (viewport culled!)
+    // 1. World resource sprites (viewport culled)
     for (const n of snap.resourceNodes) {
       const px = n.worldX * TILE_PX;
       const py = n.worldY * TILE_PX;
       if (px < viewLeft || px > viewRight || py < viewTop || py > viewBottom) continue;
-      drawResourceNode(g, n, px, py, detail);
+
+      const tex = bank[n.type];
+      if (tex && detail) {
+        const sp = new Sprite(tex);
+        sp.anchor.set(0.5);
+        const targetSize = n.richness === 3 ? 96 : n.richness === 2 ? 78 : 62;
+        const scale = targetSize / Math.max(tex.width, tex.height);
+        sp.scale.set(scale);
+        sp.position.set(px, py);
+        spriteLayer.addChild(sp);
+      } else {
+        const col =
+          n.type === "forest" ? 0x265423 :
+          n.type === "lake" ? 0x2a6f9c :
+          n.type === "stone" ? 0x9aa0a2 :
+          n.type === "iron" ? 0xa6673e : 0xc9ae49;
+        g.circle(px, py, 10).fill({ color: col, alpha: 0.85 });
+      }
     }
 
-    // Active march routes + animated troop dot
+    // 2. Active march paths + animated troop dots
     const cityById = new Map(snap.cities.map((c) => [c.id, c]));
     const dungeonById = new Map(snap.dungeons.map((d) => [d.id, d]));
     for (const m of snap.marches) {
       const src = cityById.get(m.sourceCityId);
       const dst = m.targetType === "dungeon" ? dungeonById.get(m.targetId) : cityById.get(m.targetId);
       if (!src || !dst) continue;
-      const x1 = src.worldX * TILE_PX;
-      const y1 = src.worldY * TILE_PX;
-      const x2 = dst.worldX * TILE_PX;
-      const y2 = dst.worldY * TILE_PX;
-      g.moveTo(x1, y1).lineTo(x2, y2).stroke({ width: 5 / cam.zoom, color: 0x3b2810, alpha: 0.55 });
-      g.moveTo(x1, y1).lineTo(x2, y2).stroke({ width: 2.5 / cam.zoom, color: 0xf7d774, alpha: 0.95 });
+      const returning = m.phase === "returning";
+      const x1 = (returning ? dst : src).worldX * TILE_PX;
+      const y1 = (returning ? dst : src).worldY * TILE_PX;
+      const x2 = (returning ? src : dst).worldX * TILE_PX;
+      const y2 = (returning ? src : dst).worldY * TILE_PX;
+      g.moveTo(x1, y1).lineTo(x2, y2).stroke({ width: 5 / cam.zoom, color: returning ? 0x1b331c : 0x3b2810, alpha: 0.55 });
+      g.moveTo(x1, y1).lineTo(x2, y2).stroke({ width: 2.5 / cam.zoom, color: returning ? 0x7be088 : 0xf7d774, alpha: 0.95 });
 
       const t = Math.max(0, Math.min(1, (now - m.departedAt) / Math.max(1, m.arrivesAt - m.departedAt)));
       const mx = x1 + (x2 - x1) * t;
       const my = y1 + (y2 - y1) * t;
-      g.circle(mx, my, 7 / Math.max(0.4, cam.zoom)).fill(0xfff2a8);
-      g.circle(mx, my, 7 / Math.max(0.4, cam.zoom)).stroke({ width: 1.5 / Math.max(0.4, cam.zoom), color: 0x6b3e12 });
+      g.circle(mx, my, 7 / Math.max(0.4, cam.zoom)).fill(returning ? 0xb7ffc1 : 0xfff2a8);
+      g.circle(mx, my, 7 / Math.max(0.4, cam.zoom)).stroke({ width: 1.5 / Math.max(0.4, cam.zoom), color: returning ? 0x205926 : 0x6b3e12 });
     }
 
     const labels: Array<{ x: number; y: number; text: string; badge?: boolean }> = [];
     const sel = selectedRef.current;
 
-    // Dungeons (viewport culled!)
+    // 3. Dungeons (real painted cave sprite!)
     for (const d of snap.dungeons) {
       const px = d.worldX * TILE_PX;
       const py = d.worldY * TILE_PX;
       if (px < viewLeft || px > viewRight || py < viewTop || py > viewBottom) continue;
       if (sel?.type === "dungeon" && sel.id === d.id) {
-        g.circle(px, py, 30).stroke({ width: 3.5, color: 0xf7d86e });
+        g.circle(px, py, 44).stroke({ width: 3.5, color: 0xf7d86e });
       }
-      drawDungeonCave(g, px, py, d.type, d.cleared, detail);
-      if (detail) {
-        g.roundRect(px - 10, py + 14, 20, 16, 3).fill(d.cleared ? 0x2f6e27 : 0x261d14);
-        g.roundRect(px - 10, py + 14, 20, 16, 3).stroke({ width: 1.2, color: 0xd9a441 });
-        labels.push({ x: px, y: py + 22, text: d.cleared ? "✓" : String(d.level), badge: true });
-        labels.push({ x: px, y: py - 24, text: d.type });
+      const dTex = bank.dungeon;
+      if (dTex && detail) {
+        const sp = new Sprite(dTex);
+        sp.anchor.set(0.5);
+        sp.scale.set(84 / Math.max(dTex.width, dTex.height));
+        sp.alpha = d.cleared ? 0.58 : 1;
+        sp.position.set(px, py);
+        spriteLayer.addChild(sp);
+
+        g.roundRect(px - 11, py + 24, 22, 17, 3).fill(d.cleared ? 0x2f6e27 : 0x261d14);
+        g.roundRect(px - 11, py + 24, 22, 17, 3).stroke({ width: 1.3, color: 0xd9a441 });
+        labels.push({ x: px, y: py + 32.5, text: d.cleared ? "✓" : String(d.level), badge: true });
+        labels.push({ x: px, y: py - 38, text: d.type });
+      } else {
+        g.poly([px, py - 18, px + 18, py + 14, px - 18, py + 14]).fill(d.cleared ? 0x69b87a : 0xd49a3a);
       }
     }
 
-    // Cities (viewport culled!)
+    // 4. Cities (real painted medieval walled keep sprite + faction banner!)
     for (const c of snap.cities) {
       const px = c.worldX * TILE_PX;
       const py = c.worldY * TILE_PX;
       if (px < viewLeft || px > viewRight || py < viewTop || py > viewBottom) continue;
       const isMe = c.id === myCityIdRef.current;
+      const color = isMe ? 0x2b6cb0 : c.isAI ? 0xa83228 : 0x7b4ca8;
       if (sel?.type === "city" && sel.id === c.id) {
-        g.circle(px, py, 32).stroke({ width: 3.5, color: 0xf7d86e });
+        g.circle(px, py, 56).stroke({ width: 4, color: 0xf7d86e });
       }
-      drawCityKeep(g, px, py, isMe ? 0x2b6cb0 : c.isAI ? 0xa83228 : 0x7b4ca8, isMe, detail);
-      if (detail || isMe) {
-        labels.push({ x: px, y: py + 26, text: c.name });
+      const kTex = bank.keep;
+      if (kTex && detail) {
+        const sp = new Sprite(kTex);
+        sp.anchor.set(0.5);
+        sp.scale.set((isMe ? 116 : 102) / Math.max(kTex.width, kTex.height));
+        sp.position.set(px, py);
+        spriteLayer.addChild(sp);
+
+        // Faction banner pill beside keep
+        g.roundRect(px - 14, py - 56, 28, 12, 4).fill(color);
+        g.roundRect(px - 14, py - 56, 28, 12, 4).stroke({ width: 1.2, color: isMe ? 0xf7da6d : 0x1e160d });
+        labels.push({ x: px, y: py + 48, text: c.name });
+      } else {
+        g.circle(px, py, isMe ? 24 : 20).fill(color);
+        g.circle(px, py, isMe ? 24 : 20).stroke({ width: 3, color: isMe ? 0xf7da6d : 0x1e160d });
+        if (isMe) labels.push({ x: px, y: py + 32, text: c.name });
       }
     }
 
+    dyn.addChild(spriteLayer);
     dyn.addChild(g);
     for (const l of labels) {
       const t = new Text({ text: l.text, style: l.badge ? badgeStyle : labelStyle });
@@ -298,48 +269,55 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
     drawMinimap();
   }, [drawMinimap]);
 
-  const centerOnCity = useCallback((cityId?: string, resetZoom?: number) => {
-    const app = appRef.current;
-    if (!app) return;
-    const snap = snapshotRef.current;
-    const target = snap.cities.find((c) => c.id === (cityId ?? myCityIdRef.current)) ?? snap.cities[0];
-    if (!target) return;
-    const zoom = resetZoom ?? camRef.current.zoom;
-    camRef.current.zoom = zoom;
-    setZoomPct(Math.round(zoom * 100));
-    const clamped = clampCamera(
-      app.screen.width / 2 - target.worldX * TILE_PX * zoom,
-      app.screen.height / 2 - target.worldY * TILE_PX * zoom,
-      zoom,
-      app.screen.width,
-      app.screen.height
-    );
-    camRef.current.x = clamped.x;
-    camRef.current.y = clamped.y;
-    redrawDynamic();
-  }, [clampCamera, redrawDynamic]);
+  const centerOnCity = useCallback(
+    (cityId?: string, resetZoom?: number) => {
+      const app = appRef.current;
+      if (!app) return;
+      const snap = snapshotRef.current;
+      const target = snap.cities.find((c) => c.id === (cityId ?? myCityIdRef.current)) ?? snap.cities[0];
+      if (!target) return;
+      const zoom = resetZoom ?? camRef.current.zoom;
+      camRef.current.zoom = zoom;
+      setZoomPct(Math.round(zoom * 100));
+      const clamped = clampCamera(
+        app.screen.width / 2 - target.worldX * TILE_PX * zoom,
+        app.screen.height / 2 - target.worldY * TILE_PX * zoom,
+        zoom,
+        app.screen.width,
+        app.screen.height
+      );
+      camRef.current.x = clamped.x;
+      camRef.current.y = clamped.y;
+      redrawDynamic();
+    },
+    [clampCamera, redrawDynamic]
+  );
 
-  const setZoomAt = useCallback((nextZoom: number, pivotX?: number, pivotY?: number) => {
-    const app = appRef.current;
-    if (!app) return;
-    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoom));
-    const px = pivotX ?? app.screen.width / 2;
-    const py = pivotY ?? app.screen.height / 2;
-    const cam = camRef.current;
-    const worldX = (px - cam.x) / cam.zoom;
-    const worldY = (py - cam.y) / cam.zoom;
-    const clamped = clampCamera(px - worldX * z, py - worldY * z, z, app.screen.width, app.screen.height);
-    cam.zoom = z;
-    cam.x = clamped.x;
-    cam.y = clamped.y;
-    setZoomPct(Math.round(z * 100));
-    redrawDynamic();
-  }, [clampCamera, redrawDynamic]);
+  const setZoomAt = useCallback(
+    (nextZoom: number, pivotX?: number, pivotY?: number) => {
+      const app = appRef.current;
+      if (!app) return;
+      const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoom));
+      const px = pivotX ?? app.screen.width / 2;
+      const py = pivotY ?? app.screen.height / 2;
+      const cam = camRef.current;
+      const worldX = (px - cam.x) / cam.zoom;
+      const worldY = (py - cam.y) / cam.zoom;
+      const clamped = clampCamera(px - worldX * z, py - worldY * z, z, app.screen.width, app.screen.height);
+      cam.zoom = z;
+      cam.x = clamped.x;
+      cam.y = clamped.y;
+      setZoomPct(Math.round(z * 100));
+      redrawDynamic();
+    },
+    [clampCamera, redrawDynamic]
+  );
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
+    let cleanupListeners: (() => void) | undefined;
 
     const app = new Application();
     void app
@@ -357,64 +335,92 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         }
         host.appendChild(app.canvas);
 
+        // Load all painted transparent PNG sprites in parallel
+        const bank: SpriteBank = {};
+        await Promise.all(
+          Object.entries(SPRITE_URLS).map(async ([k, url]) => {
+            try {
+              bank[k] = await Assets.load<Texture>(url);
+            } catch {
+              // graceful fallback
+            }
+          })
+        );
+        spritesRef.current = bank;
+
         const world = new Container();
-        // Unified, SEAMLESS world terrain base — zero hard seams anywhere!
-        // Uses our painterly sunlit meadow texture tiled seamlessly, plus one continuous
-        // winding river and perimeter mountain ridges that frame the entire 100×100 realm.
+
+        // Seamless repeating grass tile (user's custom tile_grass.jpg!)
         try {
-          const meadowTex = await Assets.load<Texture>("/assets/city_bg.jpg");
-          const tiled = new TilingSprite({ texture: meadowTex, width: worldPx, height: worldPx });
-          tiled.tileScale.set(0.5);
+          const grassTex = await Assets.load<Texture>("/assets/tile_grass.jpg");
+          const tiled = new TilingSprite({ texture: grassTex, width: worldPx, height: worldPx });
+          tiled.tileScale.set(0.75);
           world.addChild(tiled);
         } catch {
-          const fallback = new Graphics().rect(0, 0, worldPx, worldPx).fill(0x567832);
-          world.addChild(fallback);
+          world.addChild(new Graphics().rect(0, 0, worldPx, worldPx).fill(0x567832));
         }
 
-        // Single continuous river spline meandering across the entire realm (zero breaks/seams)
-        const riverG = new Graphics();
+        // Single continuous river filled with the user's painted seamless tile_water.jpg texture!
+        const riverBanks = new Graphics();
         const riverPts: Array<{ x: number; y: number }> = [];
         for (let i = 0; i <= 40; i++) {
           const t = i / 40;
           const x = t * worldPx;
           const y =
             worldPx * 0.54 +
-            Math.sin(t * Math.PI * 3.0 + 0.4) * (worldPx * 0.11) +
-            Math.cos(t * Math.PI * 6.2) * (worldPx * 0.035);
+            Math.sin(t * Math.PI * 3.0 + 0.4) * (worldPx * 0.1) +
+            Math.cos(t * Math.PI * 6.2) * (worldPx * 0.03);
           riverPts.push({ x, y });
         }
-        const traceRiver = (pts: Array<{ x: number; y: number }>) => {
-          riverG.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) riverG.lineTo(pts[i].x, pts[i].y);
+        const traceRiver = (g: Graphics) => {
+          g.moveTo(riverPts[0].x, riverPts[0].y);
+          for (let i = 1; i < riverPts.length; i++) g.lineTo(riverPts[i].x, riverPts[i].y);
         };
-        traceRiver(riverPts);
-        riverG.stroke({ width: 138, color: 0x3b3524, alpha: 0.25, cap: "round", join: "round" });
-        traceRiver(riverPts);
-        riverG.stroke({ width: 108, color: 0xc2ae7c, alpha: 0.9, cap: "round", join: "round" });
-        traceRiver(riverPts);
-        riverG.stroke({ width: 78, color: 0x2f74a3, alpha: 0.95, cap: "round", join: "round" });
-        traceRiver(riverPts);
-        riverG.stroke({ width: 34, color: 0x62add9, alpha: 0.65, cap: "round", join: "round" });
+        traceRiver(riverBanks);
+        riverBanks.stroke({ width: 132, color: 0x3b3524, alpha: 0.28, cap: "round", join: "round" });
+        traceRiver(riverBanks);
+        riverBanks.stroke({ width: 104, color: 0xc2ae7c, alpha: 0.9, cap: "round", join: "round" });
+        world.addChild(riverBanks);
 
-        // Scenic snow-dusted mountain ridges framing the outer corners of the realm
-        const drawPeak = (mx: number, my: number, size: number) => {
-          riverG.ellipse(mx + size * 0.14, my + size * 0.42, size * 0.92, size * 0.32).fill({ color: 0x18210f, alpha: 0.35 });
-          riverG.poly([mx, my - size * 0.85, mx - size * 0.85, my + size * 0.42, mx + size * 0.06, my + size * 0.46]).fill(0x8c867c);
-          riverG.poly([mx, my - size * 0.85, mx + size * 0.85, my + size * 0.42, mx + size * 0.06, my + size * 0.46]).fill(0x57534d);
-          riverG.poly([mx, my - size * 0.85, mx - size * 0.28, my - size * 0.35, mx - size * 0.05, my - size * 0.42, mx + size * 0.18, my - size * 0.33]).fill(0xe6e4dd);
-        };
-        const cornerPeaks = [
-          [0.05, 0.06, 210], [0.11, 0.09, 150], [0.06, 0.14, 130],
-          [0.95, 0.07, 220], [0.89, 0.11, 155], [0.94, 0.15, 135],
-          [0.06, 0.94, 215], [0.12, 0.90, 150],
-          [0.94, 0.93, 210], [0.88, 0.89, 145],
-        ];
-        for (const [fx, fy, sz] of cornerPeaks) drawPeak(fx * worldPx, fy * worldPx, sz);
-        world.addChild(riverG);
+        try {
+          const waterTex = await Assets.load<Texture>("/assets/tile_water.jpg");
+          const waterMask = new Graphics();
+          traceRiver(waterMask);
+          waterMask.stroke({ width: 78, color: 0xffffff, cap: "round", join: "round" });
+          const waterSprite = new TilingSprite({ texture: waterTex, width: worldPx, height: worldPx });
+          waterSprite.tileScale.set(0.65);
+          waterSprite.mask = waterMask;
+          world.addChild(waterMask);
+          world.addChild(waterSprite);
+        } catch {
+          const fallbackWater = new Graphics();
+          traceRiver(fallbackWater);
+          fallbackWater.stroke({ width: 78, color: 0x2f74a3, alpha: 0.95, cap: "round", join: "round" });
+          world.addChild(fallbackWater);
+        }
 
-        // World border frame
-        const border = new Graphics().rect(0, 0, worldPx, worldPx).stroke({ width: 12, color: 0x3b2a17 });
-        world.addChild(border);
+        // Painted mountain peaks framing the outer corners of the 100×100 realm!
+        const bgLandmarks = new Container();
+        const mTex = bank.mountain;
+        if (mTex) {
+          const peaks = [
+            [0.06, 0.07, 290], [0.13, 0.09, 210], [0.05, 0.15, 190],
+            [0.94, 0.07, 300], [0.87, 0.11, 220], [0.95, 0.16, 195],
+            [0.06, 0.93, 290], [0.13, 0.89, 210],
+            [0.94, 0.92, 290], [0.87, 0.88, 200],
+          ];
+          for (const [fx, fy, sz] of peaks) {
+            const sp = new Sprite(mTex);
+            sp.anchor.set(0.5);
+            sp.scale.set(sz / Math.max(mTex.width, mTex.height));
+            sp.position.set(fx * worldPx, fy * worldPx);
+            bgLandmarks.addChild(sp);
+          }
+        }
+        world.addChild(bgLandmarks);
+
+        // Outer border
+        world.addChild(new Graphics().rect(0, 0, worldPx, worldPx).stroke({ width: 12, color: 0x3b2a17 }));
 
         const dyn = new Container();
         world.addChild(dyn);
@@ -426,7 +432,7 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
 
         if (!camRef.current.initialized) {
           camRef.current.initialized = true;
-          centerOnCity();
+          centerOnCity(undefined, DEFAULT_ZOOM);
         } else {
           redrawDynamic();
         }
@@ -469,7 +475,7 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
             const wx = (e.clientX - rect.left - camRef.current.x) / camRef.current.zoom;
             const wy = (e.clientY - rect.top - camRef.current.y) / camRef.current.zoom;
             const snap = snapshotRef.current;
-            const hitR = Math.max(28, 22 / camRef.current.zoom);
+            const hitR = Math.max(40, 32 / camRef.current.zoom);
             let best: { type: "dungeon" | "city"; id: string; dist: number } | null = null;
             for (const d of snap.dungeons) {
               const dist = Math.hypot(wx - d.worldX * TILE_PX, wy - d.worldY * TILE_PX);
@@ -495,12 +501,11 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         window.addEventListener("pointerup", onUp);
         canvas.addEventListener("wheel", onWheel, { passive: false });
 
-        // Animate active march troop dots smoothly
         const animTimer = window.setInterval(() => {
           if (snapshotRef.current.marches.length > 0) redrawDynamic();
         }, 400);
 
-        return () => {
+        cleanupListeners = () => {
           window.clearInterval(animTimer);
           canvas.removeEventListener("pointerdown", onDown);
           window.removeEventListener("pointermove", onMove);
@@ -511,6 +516,7 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
 
     return () => {
       disposed = true;
+      cleanupListeners?.();
       if (appRef.current) {
         appRef.current.destroy(true);
         appRef.current = null;
@@ -524,6 +530,32 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
   useEffect(() => {
     redrawDynamic();
   }, [snapshot, myCityId, selected, redrawDynamic]);
+
+  // Smoothly jump camera when user clicks a Dungeon/City in the floating quick-jump list
+  useEffect(() => {
+    if (!focusTarget) return;
+    const app = appRef.current;
+    if (!app) return;
+    const snap = snapshotRef.current;
+    const pt =
+      focusTarget.type === "dungeon"
+        ? snap.dungeons.find((d) => d.id === focusTarget.id)
+        : snap.cities.find((c) => c.id === focusTarget.id);
+    if (!pt) return;
+    const zoom = Math.max(0.58, camRef.current.zoom);
+    camRef.current.zoom = zoom;
+    setZoomPct(Math.round(zoom * 100));
+    const clamped = clampCamera(
+      app.screen.width / 2 - pt.worldX * TILE_PX * zoom,
+      app.screen.height / 2 - pt.worldY * TILE_PX * zoom,
+      zoom,
+      app.screen.width,
+      app.screen.height
+    );
+    camRef.current.x = clamped.x;
+    camRef.current.y = clamped.y;
+    redrawDynamic();
+  }, [focusTarget, clampCamera, redrawDynamic]);
 
   const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const app = appRef.current;
@@ -546,10 +578,10 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
   };
 
   return (
-    <div style={{ position: "relative", width: "100%", height: 500, borderRadius: 8, overflow: "hidden", border: "2px solid var(--bronze-dark)" }}>
+    <div className="world-viewport">
       <div ref={hostRef} style={{ width: "100%", height: "100%" }} />
+      <div className="world-vignette" />
 
-      {/* Zoom & Home HUD */}
       <div className="map-controls">
         <button type="button" onClick={() => setZoomAt(camRef.current.zoom * 1.25)} title="Zoom in">+</button>
         <span className="map-zoom-label">{zoomPct}%</span>
@@ -557,7 +589,6 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         <button type="button" onClick={() => centerOnCity(undefined, DEFAULT_ZOOM)} title="Center on your capital">Home</button>
       </div>
 
-      {/* Clickable Minimap */}
       <canvas
         ref={minimapRef}
         width={MINIMAP_SIZE}
@@ -567,7 +598,8 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         title="Click to jump anywhere on the 100×100 realm"
       />
 
-      <div className="canvas-hint">Drag to pan · Scroll to zoom ({worldSize}×{worldSize} realm, {worldPx.toLocaleString()}×{worldPx.toLocaleString()}px)</div>
+      <div className="map-compass" aria-hidden="true">N</div>
+      <div className="canvas-hint">Drag to pan · Scroll to zoom · Click a keep or cave to inspect</div>
     </div>
   );
 }

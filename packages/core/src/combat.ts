@@ -170,6 +170,55 @@ function resolveCombat(
   };
 }
 
+/**
+ * Unit carry capacity for dungeon/city loot (original LoU mechanic).
+ * Infantry haul efficiently; heavy cavalry & mages carry moderately.
+ */
+const CARRY_PER_UNIT: Record<UnitClass, number> = {
+  infantry: 60,
+  cavalry: 85,
+  magic: 45,
+  artillery: 40,
+};
+
+export function getArmyCarryCapacity(units: Record<string, number>): number {
+  let total = 0;
+  for (const [id, count] of Object.entries(units)) {
+    if (!count || count <= 0) continue;
+    const def = UNIT_DEFINITIONS[id as UnitId];
+    if (!def) continue;
+    total += count * CARRY_PER_UNIT[def.unitClass];
+  }
+  return total;
+}
+
+function capLootByCarry(loot: Partial<ResourceBag>, carryCap: number): Partial<ResourceBag> {
+  const keys: Array<keyof ResourceBag> = ["wood", "stone", "iron", "food", "gold", "research"];
+  const rawTotal = keys.reduce((s, k) => s + (loot[k] ?? 0), 0);
+  if (rawTotal <= 0 || carryCap <= 0 || rawTotal <= carryCap) {
+    return { ...loot };
+  }
+  const ratio = carryCap / rawTotal;
+  const out: Partial<ResourceBag> = {};
+  for (const k of keys) {
+    if (loot[k]) out[k] = Math.floor(loot[k]! * ratio);
+  }
+  return out;
+}
+
+/**
+ * Original LoU terrain type matching:
+ * - Forest favors Infantry / Magic
+ * - Hill favors Cavalry / Infantry
+ * - Mountain favors Magic / Cavalry
+ * Mismatched classes fight at 75% strength.
+ */
+const DUNGEON_FAVORED_CLASSES: Record<DungeonInstance["type"], UnitClass[]> = {
+  Forest: ["infantry", "magic"],
+  Hill: ["cavalry", "infantry"],
+  Mountain: ["magic", "cavalry"],
+};
+
 export function resolveDungeonBattle(params: {
   reportId: string;
   worldId: string;
@@ -179,14 +228,22 @@ export function resolveDungeonBattle(params: {
   dungeon: DungeonInstance;
   nowMs?: number;
 }): BattleReport {
+  const favored = DUNGEON_FAVORED_CLASSES[params.dungeon.type] ?? [];
+  const entries = fromPlayerArmy(params.attackerArmy).map((e) =>
+    favored.includes(e.unitClass) ? e : { ...e, attack: Math.round(e.attack * 0.75) }
+  );
   const result = resolveCombat(
     params.attackerCityName,
-    fromPlayerArmy(params.attackerArmy),
+    entries,
     params.dungeon.name,
     fromDungeonGarrison(params.dungeon.garrison)
   );
 
-  const loot: Partial<ResourceBag> = result.outcome === "victory" ? { ...params.dungeon.loot } : {};
+  const carryCapacity = getArmyCarryCapacity(result.attacker.survivingUnits);
+  const loot: Partial<ResourceBag> =
+    result.outcome === "victory" ? capLootByCarry(params.dungeon.loot, carryCapacity) : {};
+  const nextProgress =
+    result.outcome === "victory" ? Math.min(100, (params.dungeon.progress ?? 0) + 34) : (params.dungeon.progress ?? 0);
 
   return {
     id: params.reportId,
@@ -201,6 +258,8 @@ export function resolveDungeonBattle(params: {
     attacker: result.attacker,
     defender: result.defender,
     loot,
+    carryCapacity,
+    dungeonProgress: nextProgress,
   };
 }
 

@@ -179,11 +179,30 @@ export interface DungeonInstance {
   worldY: number;
   garrison: Partial<Record<DungeonMonsterId, number>>;
   loot: Partial<ResourceBag>;
+  progress?: number; // 0..100 (original LoU dungeon clearing progression)
   cleared: boolean;
   respawnAt?: number | null;
 }
 
 export type AIDifficulty = "easy" | "normal" | "hard";
+
+export interface BuildOrder {
+  id: string;
+  x: number;
+  y: number;
+  buildingType: BuildingType;
+  targetLevel: number;
+  startedAt: number;
+  finishesAt: number;
+}
+
+export interface RecruitOrder {
+  id: string;
+  unitId: UnitId;
+  quantity: number;
+  startedAt: number;
+  finishesAt: number;
+}
 
 export interface CityState {
   id: string;
@@ -200,6 +219,8 @@ export interface CityState {
   resources: ResourceBag;
   research: Record<ResearchId, number>;
   army: Partial<Record<UnitId, number>>;
+  buildQueue?: BuildOrder[];
+  recruitQueue?: RecruitOrder[];
   score: number;
   lastUpdatedAt: number; // unix ms
   /** Minutes of game production per real minute (default 1 = real time; server can speed up for playtesting). */
@@ -216,6 +237,8 @@ export interface MarchOrder {
   targetId: string;
   targetName: string;
   units: Partial<Record<UnitId, number>>;
+  phase?: "outbound" | "returning";
+  loot?: Partial<ResourceBag>;
   departedAt: number;
   arrivesAt: number;
   resolved: boolean;
@@ -247,6 +270,8 @@ export interface BattleReport {
   attacker: CombatSideSummary;
   defender: CombatSideSummary;
   loot: Partial<ResourceBag>;
+  carryCapacity?: number;
+  dungeonProgress?: number;
 }
 
 export interface ChatMessage {

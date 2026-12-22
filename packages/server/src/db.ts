@@ -134,12 +134,23 @@ export class GameDatabase {
       .run(token, userId, nowMs);
   }
 
+  deleteSession(token: string): void {
+    this.db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+  }
+
   getUserByToken(token: string): UserRow | undefined {
-    return this.db
+    const maxAgeMs = 30 * 24 * 60 * 60 * 1000; // 30 days
+    const row = this.db
       .prepare(
-        `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
+        `SELECT u.*, s.created_at as session_created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
       )
-      .get(token) as UserRow | undefined;
+      .get(token) as (UserRow & { session_created_at: number }) | undefined;
+    if (!row) return undefined;
+    if (Date.now() - row.session_created_at > maxAgeMs) {
+      this.deleteSession(token);
+      return undefined;
+    }
+    return row;
   }
 
   // --- Worlds ---

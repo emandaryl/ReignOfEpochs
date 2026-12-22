@@ -1,4 +1,4 @@
-import { buildOnTile, hasBuilding, recruitUnits, upgradeResearch, upgradeTile } from "./city.js";
+import { buildOnTile, hasBuilding, isCityWallTile, recruitUnits, upgradeResearch, upgradeTile } from "./city.js";
 import { applyOfflineProgress, calculateCityRates } from "./economy.js";
 import type { AIDifficulty, BuildingType, CityState, DungeonInstance, ResearchId, UnitId } from "./types.js";
 
@@ -15,7 +15,7 @@ function findEmptyTileNear(city: CityState, nearType?: string): { x: number; y: 
   let best: { x: number; y: number; score: number } | null = null;
   for (let y = 0; y < city.gridSize; y++) {
     for (let x = 0; x < city.gridSize; x++) {
-      if (city.tiles[y][x].type !== "EMPTY") continue;
+      if (isCityWallTile(x, y, city.gridSize) || city.tiles[y][x].type !== "EMPTY") continue;
       let score = -Math.hypot(x - center, y - center);
       if (nearType) {
         const dirs = [

@@ -11,11 +11,15 @@ import type {
   UnitId,
 } from "./types.js";
 
-const DIRS_4 = [
+const DIRS_8 = [
   [1, 0],
   [-1, 0],
   [0, 1],
   [0, -1],
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
 ];
 
 export function isNaturalResource(type: string): type is NaturalResourceType {
@@ -26,10 +30,11 @@ export function isBuildingType(type: string): type is BuildingType {
   return type.startsWith("BUILDING_");
 }
 
+/** Original Lord of Ultima 8-way adjacency (diagonals count as touching!). */
 export function getNeighbors(tiles: TileState[][], x: number, y: number): TileState[] {
   const size = tiles.length;
   const out: TileState[] = [];
-  for (const [dx, dy] of DIRS_4) {
+  for (const [dx, dy] of DIRS_8) {
     const nx = x + dx;
     const ny = y + dy;
     if (nx >= 0 && nx < size && ny >= 0 && ny < size) {
@@ -39,48 +44,96 @@ export function getNeighbors(tiles: TileState[][], x: number, y: number): TileSt
   return out;
 }
 
+export interface TileBonusBreakdown {
+  totalBonus: number;
+  naturalCount: number;
+  naturalBonus: number;
+  bonusBuildingName?: string;
+  bonusBuildingBonus: number;
+  cottageCount: number;
+  cottageBonus: number;
+}
+
 /**
- * Legacy adjacency bonus formula:
- * totalBonus = 100 + naturalNodeBonus + bonusBuildingPercent + fieldsBonus (if applicable)
+ * Legacy adjacency bonus breakdown:
+ * totalBonus = 100 + naturalNodeBonus + bonusBuildingPercent + cottageBonus
  */
-export function getTileBonusPercent(tiles: TileState[][], tile: TileState): number {
-  if (!isBuildingType(tile.type)) return 100;
+export function getTileBonusBreakdown(tiles: TileState[][], tile: TileState): TileBonusBreakdown {
+  if (!isBuildingType(tile.type)) {
+    return { totalBonus: 100, naturalCount: 0, naturalBonus: 0, bonusBuildingBonus: 0, cottageCount: 0, cottageBonus: 0 };
+  }
   const def = BUILDING_DEFINITIONS[tile.type];
-  let bonus = 100;
+  let naturalCount = 0;
+  let naturalBonus = 0;
+  let bonusBuildingBonus = 0;
+  let bonusBuildingName: string | undefined;
+  let cottageCount = 0;
+  let cottageBonus = 0;
   const neighbors = getNeighbors(tiles, tile.x, tile.y);
 
   if (def.bonusResource && def.bonusResource.length > 0) {
-    let natCount = 0;
     let first = 0;
     let extra = 0;
     for (const n of neighbors) {
       if (isNaturalResource(n.type) && def.bonusResource.includes(n.type)) {
         const b = NATURAL_RESOURCE_BONUSES[n.type];
-        if (natCount === 0) {
+        if (naturalCount === 0) {
           first = b.first;
           extra = b.extra;
         }
-        natCount++;
+        naturalCount++;
       }
     }
-    if (natCount > 0) {
-      bonus += first + (natCount - 1) * extra;
+    if (naturalCount > 0) {
+      naturalBonus = first + (naturalCount - 1) * extra;
     }
   }
 
   if (def.bonusBuilding) {
-    let bestBonus = 0;
     for (const n of neighbors) {
       if (n.type === def.bonusBuilding && n.level > 0) {
         const bDef = BUILDING_DEFINITIONS[def.bonusBuilding];
         const pct = bDef.productionBonusPercent[n.level] ?? 0;
-        if (pct > bestBonus) bestBonus = pct;
+        if (pct > bonusBuildingBonus) {
+          bonusBuildingBonus = pct;
+          bonusBuildingName = bDef.name;
+        }
       }
     }
-    bonus += bestBonus;
   }
 
-  return bonus;
+  // Adjacent Townhouse/Cottage boost for resource gathering buildings (up to +30% per cottage at Lv.10)
+  const isGatherer =
+    tile.type === "BUILDING_WOODCUTTER" ||
+    tile.type === "BUILDING_QUARRY" ||
+    tile.type === "BUILDING_IRONMINE" ||
+    tile.type === "BUILDING_FARM";
+  if (isGatherer) {
+    for (const n of neighbors) {
+      if (n.type === "BUILDING_TOWNHOUSE" && n.level > 0) {
+        cottageCount++;
+        cottageBonus += Math.min(30, Math.round(8 + n.level * 2.2));
+      }
+    }
+  }
+
+  // Original LoU compounding order: processing building MULTIPLIES (base + nodes + cottages)
+  const baseWithNodesAndCottages = 100 + naturalBonus + cottageBonus;
+  const totalBonus = Math.round(baseWithNodesAndCottages * (1 + bonusBuildingBonus / 100));
+
+  return {
+    totalBonus,
+    naturalCount,
+    naturalBonus,
+    bonusBuildingName,
+    bonusBuildingBonus,
+    cottageCount,
+    cottageBonus,
+  };
+}
+
+export function getTileBonusPercent(tiles: TileState[][], tile: TileState): number {
+  return getTileBonusBreakdown(tiles, tile).totalBonus;
 }
 
 export function getCityStorageCap(city: CityState): number {
@@ -112,12 +165,60 @@ export function getUnitFoodUpkeepPerMinute(army: Partial<Record<UnitId, number>>
   return upkeep;
 }
 
+export function getUsedUnitSpace(army: Partial<Record<UnitId, number>>): number {
+  let space = 0;
+  for (const [id, count] of Object.entries(army) as Array<[UnitId, number]>) {
+    if (count > 0) {
+      space += (UNIT_DEFINITIONS[id]?.stats.space ?? 1) * count;
+    }
+  }
+  return space;
+}
+
+/**
+ * Total army housing space (Max Units).
+ * Base 30 space + Town Hall (+10/lvl) + Military buildings (+25/lvl each).
+ */
+export function getCityUnitCap(city: CityState): number {
+  let cap = 30;
+  for (const row of city.tiles) {
+    for (const tile of row) {
+      if (tile.level <= 0 || !isBuildingType(tile.type)) continue;
+      if (tile.type === "BUILDING_TOWNHALL") {
+        cap += tile.level * 10;
+      } else if (BUILDING_DEFINITIONS[tile.type].isMilitary) {
+        cap += tile.level * 25;
+      }
+    }
+  }
+  return cap;
+}
+
 export interface CityRates {
   perMinute: ResourceBag;
   foodUpkeepPerMinute: number;
   storageCap: number;
   townHallLevel: number;
   buildingCount: number;
+  usedUnitSpace: number;
+  maxUnitSpace: number;
+  buildSpeedPercent: number;
+}
+
+/**
+ * Original LoU Cottage Construction Speed Bonus:
+ * Each Townhouse level adds +8% construction speed (100% base).
+ */
+export function getCityBuildSpeedPercent(city: CityState): number {
+  let bonus = 0;
+  for (const row of city.tiles) {
+    for (const tile of row) {
+      if (tile.type === "BUILDING_TOWNHOUSE" && tile.level > 0) {
+        bonus += tile.level * 8;
+      }
+    }
+  }
+  return 100 + bonus;
 }
 
 export function calculateCityRates(city: CityState): CityRates {
@@ -177,14 +278,115 @@ export function calculateCityRates(city: CityState): CityRates {
     storageCap: getCityStorageCap(city),
     townHallLevel,
     buildingCount,
+    usedUnitSpace: getUsedUnitSpace(city.army),
+    maxUnitSpace: getCityUnitCap(city),
+    buildSpeedPercent: getCityBuildSpeedPercent(city),
   };
 }
 
+export function getBuildDurationMs(targetLevel: number, speedMultiplier = 1, buildSpeedPercent = 100): number {
+  const baseSec = Math.min(60, Math.max(4, targetLevel * 5));
+  const cottageFactor = Math.max(1, buildSpeedPercent / 100);
+  return Math.max(2000, Math.round((baseSec * 1000) / (Math.max(1, speedMultiplier) * cottageFactor)));
+}
+
+export function getRecruitDurationMs(quantity: number, speedMultiplier = 1): number {
+  const baseSec = Math.min(45, Math.max(3, quantity * 1.5));
+  return Math.max(2000, Math.round((baseSec * 1000) / Math.max(1, speedMultiplier)));
+}
+
 /**
- * Lazy timestamp-based resource catch-up.
+ * Resolves any finished construction or recruitment queue orders up to nowMs.
+ * Returns true if any order completed so callers know to persist/broadcast.
+ */
+export const CITY_GRID_SIZE = 19;
+
+/**
+ * Single source of truth for the classic 19×19 walled-city district mask:
+ * - Beveled outer corners
+ * - 4 radial divider walls separating outer quarters
+ * - Inner octagonal citadel ring surrounding the Town Hall at (9, 9)
+ */
+export function isCityWallTile(x: number, y: number, size = CITY_GRID_SIZE): boolean {
+  if (size !== 19) return false;
+  if ((x === 0 && (y <= 1 || y >= 17)) || (x === 1 && (y === 0 || y === 18))) return true;
+  if ((x === 18 && (y <= 1 || y >= 17)) || (x === 17 && (y === 0 || y === 18))) return true;
+  if (y === 9 && (x < 5 || x > 13)) return true;
+  if (x === 9 && (y < 5 || y > 13)) return true;
+  if ((y === 4 || y === 14) && x >= 6 && x <= 12) return true;
+  if ((x === 4 || x === 14) && y >= 6 && y <= 12) return true;
+  const innerCorners = [
+    [5, 5], [6, 5], [5, 6],
+    [5, 13], [5, 12], [6, 13],
+    [13, 5], [12, 5], [13, 6],
+    [13, 13], [13, 12], [12, 13],
+  ];
+  return innerCorners.some(([cx, cy]) => cx === x && cy === y);
+}
+
+/**
+ * Spawns up to 2 adjacent golden wheat Fields around a newly built Farm
+ * (matching legacy BuildEvent.cs SpawnFields behavior).
+ */
+export function spawnFieldsAroundFarm(city: CityState, x: number, y: number): void {
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  let spawned = 0;
+  for (const [dx, dy] of dirs) {
+    if (spawned >= 2) break;
+    const nx = x + dx;
+    const ny = y + dy;
+    const t = city.tiles[ny]?.[nx];
+    if (!t || t.type !== "EMPTY" || isCityWallTile(nx, ny, city.gridSize)) continue;
+    t.type = "RESSOURCE_FIELDS";
+    t.level = 0;
+    spawned++;
+  }
+}
+
+export function processCityQueues(city: CityState, nowMs: number): boolean {
+  let changed = false;
+
+  if (city.buildQueue && city.buildQueue.length > 0) {
+    const remaining = [];
+    for (const order of city.buildQueue) {
+      if (order.finishesAt <= nowMs) {
+        const tile = city.tiles[order.y]?.[order.x];
+        if (tile) {
+          const isNewFarm = order.buildingType === "BUILDING_FARM" && order.targetLevel === 1 && tile.type === "EMPTY";
+          tile.type = order.buildingType;
+          tile.level = order.targetLevel;
+          if (isNewFarm) spawnFieldsAroundFarm(city, order.x, order.y);
+        }
+        changed = true;
+      } else {
+        remaining.push(order);
+      }
+    }
+    city.buildQueue = remaining;
+  }
+
+  if (city.recruitQueue && city.recruitQueue.length > 0) {
+    const remaining = [];
+    for (const order of city.recruitQueue) {
+      if (order.finishesAt <= nowMs) {
+        city.army[order.unitId] = (city.army[order.unitId] ?? 0) + order.quantity;
+        changed = true;
+      } else {
+        remaining.push(order);
+      }
+    }
+    city.recruitQueue = remaining;
+  }
+
+  return changed;
+}
+
+/**
+ * Lazy timestamp-based resource catch-up + timed queue resolution.
  * Replaces the legacy per-second Timer and missing offline Cron job.
  */
 export function applyOfflineProgress(city: CityState, nowMs: number): { elapsedMs: number; rates: CityRates } {
+  processCityQueues(city, nowMs);
   const rates = calculateCityRates(city);
   const elapsedMs = Math.max(0, nowMs - city.lastUpdatedAt);
   if (elapsedMs === 0) {
