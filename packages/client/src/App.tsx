@@ -24,6 +24,23 @@ import WorldMapCanvas from "./game/WorldMapCanvas.js";
 
 type Tab = "city" | "research" | "army" | "world" | "reports";
 
+const BUILDING_PORTRAITS: Partial<Record<BuildingType, string>> = {
+  BUILDING_TOWNHALL: "/assets/bldg_townhall.jpg",
+  BUILDING_WOODCUTTER: "/assets/bldg_woodcutter.jpg",
+  BUILDING_QUARRY: "/assets/bldg_quarry.jpg",
+  BUILDING_IRONMINE: "/assets/bldg_ironmine.jpg",
+  BUILDING_FARM: "/assets/bldg_farm.jpg",
+  BUILDING_BARRACK: "/assets/bldg_barracks.jpg",
+};
+
+const RESEARCH_ICONS: Record<string, string> = {
+  Wood: "/assets/research_wood.jpg",
+  Stone: "/assets/research_stone.jpg",
+  Iron: "/assets/research_iron.jpg",
+  Food: "/assets/research_food.jpg",
+  Gold: "/assets/research_gold.jpg",
+};
+
 function fmt(n: number): string {
   return Math.floor(n).toLocaleString();
 }
@@ -239,6 +256,7 @@ export default function App() {
                 id="auth-password"
                 name="password"
                 type="password"
+                autoComplete={authMode === "register" ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -475,11 +493,12 @@ export default function App() {
                     <div className="build-list">
                       {BUILDING_TYPES.filter((t) => t !== "BUILDING_TOWNHALL").map((bt) => {
                         const def = BUILDING_DEFINITIONS[bt];
+                        const portrait = BUILDING_PORTRAITS[bt];
                         return (
                           <button key={bt} className="build-item" onClick={() => void handleBuild(bt)}>
+                            {portrait && <img src={portrait} alt={def.name} className="bldg-thumb" />}
                             <div className="row-between">
                               <strong>{def.name}</strong>
-                              <span className="badge">{def.category}</span>
                             </div>
                             <span className="meta">{fmtCost(def.costs[1])}</span>
                           </button>
@@ -502,12 +521,14 @@ export default function App() {
                     const def = BUILDING_DEFINITIONS[selectedTile.type as BuildingType];
                     const nextCost = def.costs[selectedTile.level + 1];
                     const bonusPct = getTileBonusPercent(city.tiles, selectedTile);
+                    const portrait = BUILDING_PORTRAITS[def.type];
                     return (
                       <div className="card">
                         <div className="row-between">
                           <h3>{def.name}</h3>
                           <span className="badge">Lv. {selectedTile.level}</span>
                         </div>
+                        {portrait && <img src={portrait} alt={def.name} className="bldg-medallion" />}
                         <p>{def.description}</p>
                         <div className="cost-row">
                           <span>Efficiency: <strong>{bonusPct}%</strong></span>
@@ -633,31 +654,36 @@ export default function App() {
                 const next = def.levels[lvl + 1];
                 return (
                   <div className="card" key={rid}>
-                    <div className="row-between">
-                      <h4>{def.name} ({rid})</h4>
-                      <span className="badge">Lv. {lvl}/{def.maxLevel}</span>
-                    </div>
-                    <p>
-                      Current bonus: +{def.levels[lvl]?.bonusPercent ?? 0}%
-                      {next ? ` → Next: +${next.bonusPercent}%` : " (MAX)"}
-                    </p>
-                    {next && (
-                      <>
-                        <div className="cost-row">
-                          {fmtCost({
-                            ...next.resourceCost,
-                            gold: next.goldCost,
-                            research: next.researchCost,
-                          })}
+                    <div className="research-row">
+                      <img src={RESEARCH_ICONS[rid]} alt={def.name} className="research-icon" />
+                      <div style={{ display: "grid", gap: 6 }}>
+                        <div className="row-between">
+                          <h4>{def.name} ({rid})</h4>
+                          <span className="badge">Lv. {lvl}/{def.maxLevel}</span>
                         </div>
-                        <button
-                          className="primary"
-                          disabled={!hasBuilding(city, "BUILDING_RESEARCH_CENTER")}
-                          onClick={() => void handleResearch(rid)}
-                        >
-                          Research Lv. {lvl + 1}
-                        </button>
-                      </>
+                        <p>
+                          Current bonus: +{def.levels[lvl]?.bonusPercent ?? 0}%
+                          {next ? ` → Next: +${next.bonusPercent}%` : " (MAX)"}
+                        </p>
+                        {next && (
+                          <div className="cost-row">
+                            {fmtCost({
+                              ...next.resourceCost,
+                              gold: next.goldCost,
+                              research: next.researchCost,
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {next && (
+                      <button
+                        className="primary"
+                        disabled={!hasBuilding(city, "BUILDING_RESEARCH_CENTER")}
+                        onClick={() => void handleResearch(rid)}
+                      >
+                        Research Lv. {lvl + 1}
+                      </button>
                     )}
                   </div>
                 );

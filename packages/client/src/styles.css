@@ -355,6 +355,44 @@ select {
   gap: 7px;
 }
 
+/* Building Medallions & Research Icons */
+.bldg-medallion {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid var(--bronze);
+  box-shadow: 0 3px 10px rgba(43, 33, 22, 0.28), inset 0 0 0 1px #f3e4bd;
+  margin: 2px auto 4px;
+  display: block;
+}
+
+.bldg-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--bronze);
+  margin: 0 auto 2px;
+  display: block;
+}
+
+.research-row {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 12px;
+  align-items: center;
+}
+
+.research-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 2px solid var(--bronze-dark);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
 .build-item {
   display: grid;
   gap: 4px;

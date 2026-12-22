@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Application, Container, Graphics, Sprite, Text, TextStyle, Texture } from "pixi.js";
+import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, Texture } from "pixi.js";
 import type { WorldSnapshot } from "@roe/core";
 import { createWorldMapCanvas } from "./painterly.js";
 
@@ -17,8 +17,8 @@ interface Props {
 
 const MAP_W = 1000;
 const MAP_H = 520;
-const PAD_X = 64;
-const PAD_Y = 58;
+const PAD_X = 95;
+const PAD_Y = 74;
 
 function toScreen(wx: number, wy: number): { x: number; y: number } {
   return {
@@ -73,12 +73,16 @@ export default function WorldMapCanvas({ snapshot, myCityId, selected, onSelect 
         }
         host.appendChild(app.canvas);
 
-        bgTexRef.current = Texture.from(createWorldMapCanvas(MAP_W, MAP_H));
+        try {
+          bgTexRef.current = await Assets.load<Texture>("/assets/world_map.jpg");
+        } catch {
+          bgTexRef.current = Texture.from(createWorldMapCanvas(MAP_W, MAP_H));
+        }
 
         const layer = new Container();
-        const scale = Math.max(host.clientWidth / MAP_W, host.clientHeight / MAP_H);
-        const fit = Math.min(host.clientWidth / MAP_W, host.clientHeight / MAP_H);
-        const chosen = Number.isFinite(fit) && fit > 0 ? fit : scale;
+        // Scale to fill viewport cleanly while keeping all nodes well inside the frame
+        const fit = Math.max(host.clientWidth / MAP_W, host.clientHeight / MAP_H);
+        const chosen = Number.isFinite(fit) && fit > 0 ? fit : 1;
         layer.scale.set(chosen);
         layer.x = Math.floor((host.clientWidth - MAP_W * chosen) / 2);
         layer.y = Math.floor((host.clientHeight - MAP_H * chosen) / 2);
