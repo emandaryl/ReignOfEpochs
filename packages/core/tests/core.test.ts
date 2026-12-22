@@ -170,4 +170,34 @@ describe("Reign of Epochs core simulation", () => {
     const d1 = runAITick(ai, dungeons);
     expect(d1.action).toBe("build");
   });
+
+  it("distributes 100x100 world dungeons and resource nodes with strict spacing", async () => {
+    const { generateWorldResources, findCitySpawnPoint, WORLD_SIZE } = await import("../src/index.js");
+    const cities = [
+      { x: 50, y: 50 },
+      findCitySpawnPoint([{ x: 50, y: 50 }], "ai-a"),
+    ];
+    expect(Math.hypot(cities[0].x - cities[1].x, cities[0].y - cities[1].y)).toBeGreaterThanOrEqual(14);
+
+    const dungeons = generateWorldDungeons("w-big", cities);
+    expect(dungeons.length).toBeGreaterThanOrEqual(18);
+    for (const d of dungeons) {
+      expect(d.worldX).toBeGreaterThanOrEqual(0);
+      expect(d.worldX).toBeLessThan(WORLD_SIZE);
+      for (const c of cities) {
+        expect(Math.hypot(d.worldX - c.x, d.worldY - c.y)).toBeGreaterThanOrEqual(6);
+      }
+    }
+
+    const res = generateWorldResources("w-big", [
+      ...cities,
+      ...dungeons.map((d) => ({ x: d.worldX, y: d.worldY })),
+    ]);
+    expect(res.length).toBeGreaterThan(80);
+    for (const r of res) {
+      for (const c of cities) {
+        expect(Math.hypot(r.worldX - c.x, r.worldY - c.y)).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
 });

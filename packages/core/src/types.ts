@@ -258,9 +258,20 @@ export interface ChatMessage {
   createdAt: number;
 }
 
+export type WorldResourceType = "forest" | "stone" | "iron" | "fields" | "lake";
+
+export interface WorldResourceNode {
+  id: string;
+  type: WorldResourceType;
+  worldX: number;
+  worldY: number;
+  richness: 1 | 2 | 3; // cluster visual scale
+}
+
 export interface WorldSnapshot {
   worldId: string;
   worldName: string;
+  worldSize: number;
   serverTime: number;
   cities: Array<{
     id: string;
@@ -275,6 +286,7 @@ export interface WorldSnapshot {
     armySize: number;
   }>;
   dungeons: DungeonInstance[];
+  resourceNodes: WorldResourceNode[];
   marches: MarchOrder[];
   reports: BattleReport[];
   chat: ChatMessage[];

@@ -6,11 +6,14 @@ import {
   calculateMarchDurationMs,
   createDungeonGarrison,
   createInitialCity,
+  findCitySpawnPoint,
   generateWorldDungeons,
+  generateWorldResources,
   getTotalArmySize,
   resolveCityBattle,
   resolveDungeonBattle,
   runAITick,
+  WORLD_SIZE,
   type AIDifficulty,
   type ChatMessage,
   type CityState,
@@ -80,13 +83,22 @@ export class WorldEngine {
       owner_id: null,
       created_at: now,
     });
-    for (const dungeon of generateWorldDungeons(DEFAULT_WORLD_ID)) {
+    // Seed AI rivals well-spaced across the 100x100 realm
+    const aiPoints: Array<{ x: number; y: number }> = [];
+    const p1 = findCitySpawnPoint(aiPoints, `${DEFAULT_WORLD_ID}:ai1`, 24);
+    aiPoints.push(p1);
+    const p2 = findCitySpawnPoint(aiPoints, `${DEFAULT_WORLD_ID}:ai2`, 24);
+    aiPoints.push(p2);
+    const p3 = findCitySpawnPoint(aiPoints, `${DEFAULT_WORLD_ID}:ai3`, 24);
+    aiPoints.push(p3);
+
+    for (const dungeon of generateWorldDungeons(DEFAULT_WORLD_ID, aiPoints)) {
       this.db.saveDungeon(DEFAULT_WORLD_ID, dungeon);
     }
-    // Seed two AI rivals in the shared realm so the world feels alive immediately
     this.seedAICities(DEFAULT_WORLD_ID, now, [
-      { name: "Ironhold", ownerName: "Baron Vex (AI)", difficulty: "normal", x: 14, y: 14 },
-      { name: "Silverkeep", ownerName: "Lady Mira (AI)", difficulty: "easy", x: 5, y: 13 },
+      { name: "Ironhold", ownerName: "Baron Vex (AI)", difficulty: "normal", x: p1.x, y: p1.y },
+      { name: "Silverkeep", ownerName: "Lady Mira (AI)", difficulty: "easy", x: p2.x, y: p2.y },
+      { name: "Ravencrest", ownerName: "Lord Kael (AI)", difficulty: "hard", x: p3.x, y: p3.y },
     ]);
   }
 
@@ -100,7 +112,17 @@ export class WorldEngine {
       owner_id: ownerId,
       created_at: now,
     });
-    for (const dungeon of generateWorldDungeons(worldId)) {
+
+    const playerPt = { x: 50, y: 50 };
+    const cityPts: Array<{ x: number; y: number }> = [playerPt];
+    const ai1 = findCitySpawnPoint(cityPts, `${worldId}:ai1`, 20);
+    cityPts.push(ai1);
+    const ai2 = findCitySpawnPoint(cityPts, `${worldId}:ai2`, 20);
+    cityPts.push(ai2);
+    const ai3 = findCitySpawnPoint(cityPts, `${worldId}:ai3`, 20);
+    cityPts.push(ai3);
+
+    for (const dungeon of generateWorldDungeons(worldId, cityPts)) {
       this.db.saveDungeon(worldId, dungeon);
     }
     const city = createInitialCity({
@@ -109,17 +131,17 @@ export class WorldEngine {
       ownerId,
       ownerName,
       name: `${ownerName}'s Keep`,
-      worldX: 10,
-      worldY: 9,
+      worldX: playerPt.x,
+      worldY: playerPt.y,
       nowMs: now,
       speedMultiplier: 3, // snappy progression in single-player
     });
     this.db.saveCity(city);
 
     this.seedAICities(worldId, now, [
-      { name: "Vexhold", ownerName: "Baron Vex (AI)", difficulty, x: 4, y: 4 },
-      { name: "Ashspire", ownerName: "Lord Kael (AI)", difficulty, x: 16, y: 4 },
-      { name: "Thornwall", ownerName: "Lady Mira (AI)", difficulty, x: 15, y: 16 },
+      { name: "Vexhold", ownerName: "Baron Vex (AI)", difficulty, x: ai1.x, y: ai1.y },
+      { name: "Ashspire", ownerName: "Lord Kael (AI)", difficulty, x: ai2.x, y: ai2.y },
+      { name: "Thornwall", ownerName: "Lady Mira (AI)", difficulty, x: ai3.x, y: ai3.y },
     ], 3);
 
     return { worldId, city };
@@ -158,9 +180,11 @@ export class WorldEngine {
       return existing;
     }
     const existingCities = this.db.listCitiesInWorld(worldId);
-    const angle = (existingCities.length * 2.399) % (Math.PI * 2);
-    const worldX = Math.max(1, Math.min(18, Math.round(10 + Math.cos(angle) * 6)));
-    const worldY = Math.max(1, Math.min(18, Math.round(10 + Math.sin(angle) * 6)));
+    const spawn = findCitySpawnPoint(
+      existingCities.map((c) => ({ x: c.worldX, y: c.worldY })),
+      `${worldId}:user:${userId}`,
+      14
+    );
 
     const city = createInitialCity({
       id: createId("city"),
@@ -168,8 +192,8 @@ export class WorldEngine {
       ownerId: userId,
       ownerName: username,
       name: `${username}'s Keep`,
-      worldX,
-      worldY,
+      worldX: spawn.x,
+      worldY: spawn.y,
       nowMs: Date.now(),
       speedMultiplier: 1,
     });
@@ -186,9 +210,15 @@ export class WorldEngine {
     const reports = this.db.listReportsForUser(worldId, userId, 30);
     const chat = this.db.listChat(worldId, 50);
 
+    const resourceNodes = generateWorldResources(worldId, [
+      ...cities.map((c) => ({ x: c.worldX, y: c.worldY })),
+      ...dungeons.map((d) => ({ x: d.worldX, y: d.worldY })),
+    ]);
+
     return {
       worldId,
       worldName: world?.name ?? worldId,
+      worldSize: WORLD_SIZE,
       serverTime: Date.now(),
       cities: cities.map((c) => ({
         id: c.id,
@@ -203,6 +233,7 @@ export class WorldEngine {
         armySize: getTotalArmySize(c.army),
       })),
       dungeons,
+      resourceNodes,
       marches,
       reports,
       chat,

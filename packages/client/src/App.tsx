@@ -791,7 +791,7 @@ export default function App() {
               </div>
             )}
 
-            <h3 style={{ margin: "4px 0 0", color: "var(--gold-bright)" }}>Dungeons</h3>
+            <h3 className="section-heading">Dungeons ({snapshot.dungeons.length})</h3>
             <div className="grid-cards">
               {snapshot.dungeons.map((d) => (
                 <div className="card" key={d.id}>
@@ -819,7 +819,7 @@ export default function App() {
               ))}
             </div>
 
-            <h3 style={{ margin: "8px 0 0", color: "var(--gold-bright)" }}>Cities (AI &amp; Players)</h3>
+            <h3 className="section-heading">Cities (AI &amp; Players)</h3>
             <div className="grid-cards">
               {snapshot.cities.map((c) => (
                 <div className="card" key={c.id}>
