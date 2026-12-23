@@ -219,6 +219,7 @@ export interface CityState {
   resources: ResourceBag;
   research: Record<ResearchId, number>;
   army: Partial<Record<UnitId, number>>;
+  blockScouts?: boolean;
   buildQueue?: BuildOrder[];
   recruitQueue?: RecruitOrder[];
   score: number;
@@ -226,6 +227,8 @@ export interface CityState {
   /** Minutes of game production per real minute (default 1 = real time; server can speed up for playtesting). */
   speedMultiplier: number;
 }
+
+export type MarchMission = "attack" | "scout";
 
 export interface MarchOrder {
   id: string;
@@ -237,6 +240,7 @@ export interface MarchOrder {
   targetId: string;
   targetName: string;
   units: Partial<Record<UnitId, number>>;
+  mission?: MarchMission;
   phase?: "outbound" | "returning";
   loot?: Partial<ResourceBag>;
   departedAt: number;
@@ -256,12 +260,23 @@ export interface CombatSideSummary {
   effectiveDefense: number;
 }
 
+export interface ScoutIntel {
+  garrison: Record<string, number>;
+  resources?: Partial<ResourceBag>;
+  buildingCount?: number;
+  townHallLevel?: number;
+  score?: number;
+  dungeonProgress?: number;
+  favoredClasses?: UnitClass[];
+}
+
 export interface BattleReport {
   id: string;
   worldId: string;
   ownerId: string;
   defenderOwnerId?: string;
   timestamp: number;
+  reportType?: "battle" | "scout";
   targetType: "dungeon" | "city";
   targetId: string;
   targetName: string;
@@ -272,6 +287,7 @@ export interface BattleReport {
   loot: Partial<ResourceBag>;
   carryCapacity?: number;
   dungeonProgress?: number;
+  scoutIntel?: ScoutIntel;
 }
 
 export interface ChatMessage {

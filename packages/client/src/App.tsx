@@ -449,11 +449,41 @@ export default function App() {
       if (val > 0) units[uid] = val;
     }
     try {
-      const res = await api.launchMarch(activeWorldId, targetType, targetId, units);
+      const res = await api.launchMarch(activeWorldId, targetType, targetId, units, "attack");
       applyCityUpdate(res.city, res.rates);
       setSnapshot(res.snapshot);
       setMarchDraft({});
       notify(`Army marching to ${res.march.targetName}!`);
+    } catch (err) {
+      notify((err as Error).message, true);
+    }
+  };
+
+  const handleScout = async (targetType: "dungeon" | "city", targetId: string) => {
+    const scoutCount = Math.max(1, Math.floor(marchDraft.Scout ?? 0) || 1);
+    try {
+      const res = await api.launchMarch(
+        activeWorldId,
+        targetType,
+        targetId,
+        { Scout: scoutCount },
+        "scout"
+      );
+      applyCityUpdate(res.city, res.rates);
+      setSnapshot(res.snapshot);
+      setMarchDraft({ ...marchDraft, Scout: 0 });
+      notify(`${scoutCount} Scout${scoutCount > 1 ? "s" : ""} dispatched to ${res.march.targetName}!`);
+    } catch (err) {
+      notify((err as Error).message, true);
+    }
+  };
+
+  const handleToggleBlockScouts = async () => {
+    try {
+      const next = !city.blockScouts;
+      const res = await api.setBlockScouts(activeWorldId, next);
+      applyCityUpdate(res.city, res.rates);
+      notify(next ? "Scout defense enabled — incoming scouts will be intercepted." : "Scout defense disabled.");
     } catch (err) {
       notify((err as Error).message, true);
     }
@@ -841,6 +871,25 @@ export default function App() {
                 ))}
               </div>
             </div>
+            <div className="card">
+              <div className="row-between">
+                <div>
+                  <h4 style={{ margin: 0 }}>Scout Defense (Counter-Intelligence)</h4>
+                  <p style={{ margin: "4px 0 0", fontSize: 12 }}>
+                    {city.blockScouts
+                      ? `ACTIVE — Interception power: ${(city.army.Scout ?? 0) + Math.floor((city.army.Cityguard ?? 0) / 3)} enemy scouts (1 per Scout + 1 per 3 Cityguards). Blocked scouts reveal 0 intel.`
+                      : `PASSIVE — Only ${Math.floor((city.army.Scout ?? 0) * 0.25)} enemy scouts intercepted (25% of garrisoned Scouts).`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className={city.blockScouts ? "primary" : ""}
+                  onClick={() => void handleToggleBlockScouts()}
+                >
+                  {city.blockScouts ? "Block Scouts: ON" : "Block Scouts: OFF"}
+                </button>
+              </div>
+            </div>
             {(city.recruitQueue?.length ?? 0) > 0 && (
               <RecruitQueueCard
                 title="Training Queue"
@@ -962,7 +1011,7 @@ export default function App() {
                     {snapshot.marches.map((m) => (
                       <div key={m.id} className="row-between" style={{ fontSize: 11.5 }}>
                         <span>
-                          {m.phase === "returning" ? "↩ " : "⚔ "}
+                          {m.phase === "returning" ? "↩ " : m.mission === "scout" ? "👁 " : "⚔ "}
                           {m.targetName}
                         </span>
                         <span className={`badge ${m.phase === "returning" ? "win" : ""}`}>
@@ -1056,6 +1105,15 @@ export default function App() {
               if (worldTarget.type === "dungeon") {
                 const d = snapshot.dungeons.find((x) => x.id === worldTarget.id);
                 if (!d) return null;
+                const lastScout = snapshot.reports.find(
+                  (r) =>
+                    r.reportType === "scout" &&
+                    r.outcome === "victory" &&
+                    r.ownerId === user.id &&
+                    r.targetType === "dungeon" &&
+                    r.targetId === d.id &&
+                    r.scoutIntel
+                );
                 return (
                   <div className="world-target-dock">
                     <div className="row-between">
@@ -1066,44 +1124,99 @@ export default function App() {
                       </div>
                     </div>
                     <div className="cost-row">
-                      <span><strong>Garrison:</strong> {Object.entries(d.garrison).map(([k, v]) => `${v} ${k}`).join(", ")}</span>
-                      <span><strong>Loot:</strong> {fmtCost(d.loot)}</span>
+                      <span>
+                        <strong>Garrison:</strong>{" "}
+                        {lastScout?.scoutIntel
+                          ? Object.entries(lastScout.scoutIntel.garrison).map(([k, v]) => `${v} ${k}`).join(", ") || "None"
+                          : "Scout to reveal"}
+                      </span>
+                      <span>
+                        <strong>Loot:</strong>{" "}
+                        {lastScout?.scoutIntel?.resources ? fmtCost(lastScout.scoutIntel.resources) : "Scout to reveal"}
+                      </span>
                       <span><strong>Progress:</strong> {d.cleared ? "100%" : `${d.progress ?? 0}%`}</span>
                     </div>
                     {!d.cleared && strikeForceRow}
-                    <button
-                      className="primary"
-                      disabled={d.cleared}
-                      onClick={() => void handleAttack("dungeon", d.id)}
-                    >
-                      {d.cleared ? "Respawning..." : "Launch Raid"}
-                    </button>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        className="primary"
+                        style={{ flex: 1 }}
+                        disabled={d.cleared}
+                        onClick={() => void handleAttack("dungeon", d.id)}
+                      >
+                        {d.cleared ? "Respawning..." : "Launch Raid"}
+                      </button>
+                      {!d.cleared && (
+                        <button
+                          type="button"
+                          disabled={(city.army.Scout ?? 0) <= 0}
+                          title={(city.army.Scout ?? 0) <= 0 ? "Recruit Scouts at Stables first" : "Send Scouts for intel"}
+                          onClick={() => void handleScout("dungeon", d.id)}
+                        >
+                          Scout ({city.army.Scout ?? 0})
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               }
 
               const c = snapshot.cities.find((x) => x.id === worldTarget.id);
               if (!c) return null;
+              const isOwnCity = c.id === city.id;
+              const lastCityScout = isOwnCity
+                ? undefined
+                : snapshot.reports.find(
+                    (r) =>
+                      r.reportType === "scout" &&
+                      r.outcome === "victory" &&
+                      r.ownerId === user.id &&
+                      r.targetType === "city" &&
+                      r.targetId === c.id &&
+                      r.scoutIntel
+                  );
+              const scoutedArmyTotal = lastCityScout?.scoutIntel
+                ? Object.values(lastCityScout.scoutIntel.garrison).reduce((s, n) => s + n, 0)
+                : null;
               return (
                 <div className="world-target-dock">
                   <div className="row-between">
                     <h4>{c.name}</h4>
                     <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                      <span className="badge">{c.id === city.id ? "Your Capital" : c.isAI ? `AI (${c.aiDifficulty})` : "Player"}</span>
+                      <span className="badge">{isOwnCity ? "Your Capital" : c.isAI ? `AI (${c.aiDifficulty})` : "Player"}</span>
                       <button type="button" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setWorldTarget(null)}>✕</button>
                     </div>
                   </div>
                   <div className="cost-row">
                     <span>Lord: <strong>{c.ownerName}</strong></span>
                     <span>Score: <strong>{fmt(c.score)}</strong></span>
-                    <span>Army: <strong>{c.armySize}</strong></span>
+                    <span>
+                      Army:{" "}
+                      <strong>
+                        {isOwnCity
+                          ? c.armySize
+                          : scoutedArmyTotal !== null
+                            ? `${scoutedArmyTotal} (scouted)`
+                            : "Scout to reveal"}
+                      </strong>
+                    </span>
                   </div>
                   {c.id !== city.id && (
                     <>
                       {strikeForceRow}
-                      <button className="danger" onClick={() => void handleAttack("city", c.id)}>
-                        Attack City
-                      </button>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button className="danger" style={{ flex: 1 }} onClick={() => void handleAttack("city", c.id)}>
+                          Attack City
+                        </button>
+                        <button
+                          type="button"
+                          disabled={(city.army.Scout ?? 0) <= 0}
+                          title={(city.army.Scout ?? 0) <= 0 ? "Recruit Scouts at Stables first" : "Send Scouts for intel"}
+                          onClick={() => void handleScout("city", c.id)}
+                        >
+                          Scout ({city.army.Scout ?? 0})
+                        </button>
+                      </div>
                     </>
                   )}
                 </div>
@@ -1124,27 +1237,79 @@ export default function App() {
                 <div className="card" key={r.id}>
                   <div className="row-between">
                     <h4>
-                      {r.attackerCityName} vs {r.targetName}
+                      {r.reportType === "scout"
+                        ? r.defenderOwnerId === user.id
+                          ? r.outcome === "defeat"
+                            ? `Blocked scout from ${r.attackerCityName}`
+                            : `${r.attackerCityName} scouted ${r.targetName}`
+                          : `Scouted ${r.targetName}`
+                        : `${r.attackerCityName} vs ${r.targetName}`}
                     </h4>
-                    <span className={`badge ${r.outcome === "victory" ? "win" : "lose"}`}>
-                      {r.outcome.toUpperCase()}
+                    <span className={`badge ${r.reportType === "scout" ? (r.outcome === "defeat" ? "win" : "") : r.outcome === "victory" ? "win" : "lose"}`}>
+                      {r.reportType === "scout"
+                        ? r.outcome === "victory" ? "SCOUT" : "BLOCKED"
+                        : r.outcome.toUpperCase()}
                     </span>
                   </div>
-                  <p>
-                    Attacker: {r.attacker.survivingTotal}/{r.attacker.initialTotal} survived (ATK{" "}
-                    {r.attacker.effectiveAttack}) · Defender: {r.defender.survivingTotal}/
-                    {r.defender.initialTotal} survived (DEF {r.defender.effectiveDefense})
-                  </p>
-                  {r.outcome === "victory" && (
-                    <div className="cost-row">
-                      <span>Loot: {fmtCost(r.loot)}</span>
-                      {typeof r.carryCapacity === "number" && (
-                        <span>Carry Cap: {fmt(r.carryCapacity)}</span>
+                  {r.reportType === "scout" ? (
+                    <>
+                      <p>
+                        Scouts returning: {r.attacker.survivingTotal}/{r.attacker.initialTotal}
+                        {r.scoutIntel?.score !== undefined ? ` · Score: ${fmt(r.scoutIntel.score)}` : ""}
+                        {r.scoutIntel?.townHallLevel !== undefined ? ` · TH Lv.${r.scoutIntel.townHallLevel}` : ""}
+                        {r.scoutIntel?.buildingCount !== undefined ? ` · Buildings: ${r.scoutIntel.buildingCount}` : ""}
+                        {typeof r.scoutIntel?.dungeonProgress === "number"
+                          ? ` · Dungeon Progress: ${r.scoutIntel.dungeonProgress}%`
+                          : ""}
+                      </p>
+                      {r.scoutIntel ? (
+                        <div className="cost-row">
+                          <span>
+                            <strong>Garrison:</strong>{" "}
+                            {Object.keys(r.scoutIntel.garrison).length > 0
+                              ? Object.entries(r.scoutIntel.garrison)
+                                  .map(([k, v]) => `${v} ${k}`)
+                                  .join(", ")
+                              : "None"}
+                          </span>
+                          {r.scoutIntel.resources && (
+                            <span>
+                              <strong>Resources:</strong> {fmtCost(r.scoutIntel.resources)}
+                            </span>
+                          )}
+                          {r.scoutIntel.favoredClasses && (
+                            <span>
+                              <strong>Favored Classes:</strong> {r.scoutIntel.favoredClasses.join(", ")}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <p style={{ color: r.defenderOwnerId === user.id ? "var(--accent, #2f6e27)" : "var(--danger)" }}>
+                          {r.defenderOwnerId === user.id
+                            ? "Your watch intercepted all enemy scouts before they gathered intelligence."
+                            : "All scouts were intercepted before gathering intelligence."}
+                        </p>
                       )}
-                      {typeof r.dungeonProgress === "number" && (
-                        <span>Dungeon Progress: {r.dungeonProgress}%</span>
+                    </>
+                  ) : (
+                    <>
+                      <p>
+                        Attacker: {r.attacker.survivingTotal}/{r.attacker.initialTotal} survived (ATK{" "}
+                        {r.attacker.effectiveAttack}) · Defender: {r.defender.survivingTotal}/
+                        {r.defender.initialTotal} survived (DEF {r.defender.effectiveDefense})
+                      </p>
+                      {r.outcome === "victory" && (
+                        <div className="cost-row">
+                          <span>Loot: {fmtCost(r.loot)}</span>
+                          {typeof r.carryCapacity === "number" && (
+                            <span>Carry Cap: {fmt(r.carryCapacity)}</span>
+                          )}
+                          {typeof r.dungeonProgress === "number" && (
+                            <span>Dungeon Progress: {r.dungeonProgress}%</span>
+                          )}
+                        </div>
                       )}
-                    </div>
+                    </>
                   )}
                 </div>
               ))

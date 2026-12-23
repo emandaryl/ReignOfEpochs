@@ -323,6 +323,22 @@ app.post("/api/worlds/:worldId/city/recruit/cancel", async (req, reply) => {
   return { city, rates: calculateCityRates(city) };
 });
 
+app.post("/api/worlds/:worldId/city/scout-defense", async (req, reply) => {
+  const user = getAuthedUser(req.headers.authorization);
+  if (!user) return reply.code(401).send({ error: "Unauthorized" });
+  const { worldId } = req.params as { worldId: string };
+  const access = canAccessWorld(worldId, user.id);
+  if (!access.ok) return reply.code(access.code).send({ error: access.error });
+  const schema = z.object({ enabled: z.boolean() });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid scout defense request." });
+
+  const city = engine.ensureUserCity(worldId, user.id, user.username);
+  city.blockScouts = parsed.data.enabled;
+  db.saveCity(city);
+  return { city, rates: calculateCityRates(city) };
+});
+
 // --- Marches (Dungeon Combat & PvP) ---
 app.post("/api/worlds/:worldId/marches", async (req, reply) => {
   const user = getAuthedUser(req.headers.authorization);
@@ -330,10 +346,16 @@ app.post("/api/worlds/:worldId/marches", async (req, reply) => {
   const { worldId } = req.params as { worldId: string };
   const access = canAccessWorld(worldId, user.id);
   if (!access.ok) return reply.code(access.code).send({ error: access.error });
+  const validUnitIds = new Set<string>(UNIT_IDS);
   const schema = z.object({
     targetType: z.enum(["dungeon", "city"]),
     targetId: z.string().min(1),
-    units: z.record(z.string(), z.number().int().min(0)),
+    units: z
+      .record(z.string(), z.number().int().min(0))
+      .refine((rec) => Object.keys(rec).every((k) => validUnitIds.has(k)), {
+        message: "Unknown unit ID in march order.",
+      }),
+    mission: z.enum(["attack", "scout"]).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid march request." });
@@ -344,6 +366,7 @@ app.post("/api/worlds/:worldId/marches", async (req, reply) => {
     targetType: parsed.data.targetType,
     targetId: parsed.data.targetId,
     units: parsed.data.units as Partial<Record<UnitId, number>>,
+    mission: parsed.data.mission,
     nowMs: Date.now(),
   });
   if (!res.ok) return reply.code(400).send({ error: res.error });

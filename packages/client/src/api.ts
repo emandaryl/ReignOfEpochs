@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   CityRates,
   CityState,
+  MarchMission,
   MarchOrder,
   ResearchId,
   UnitId,
@@ -113,15 +114,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ orderId }),
     }),
+  setBlockScouts: (worldId: string, enabled: boolean) =>
+    apiFetch<{ city: CityState; rates: CityRates }>(`/api/worlds/${worldId}/city/scout-defense`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
   launchMarch: (
     worldId: string,
     targetType: "dungeon" | "city",
     targetId: string,
-    units: Partial<Record<UnitId, number>>
+    units: Partial<Record<UnitId, number>>,
+    mission: MarchMission = "attack"
   ) =>
     apiFetch<{ march: MarchOrder; city: CityState; rates: CityRates; snapshot: WorldSnapshot }>(
       `/api/worlds/${worldId}/marches`,
-      { method: "POST", body: JSON.stringify({ targetType, targetId, units }) }
+      { method: "POST", body: JSON.stringify({ targetType, targetId, units, mission }) }
     ),
   sendChat: (worldId: string, text: string) =>
     apiFetch<{ message: ChatMessage }>(`/api/worlds/${worldId}/chat`, {

@@ -185,7 +185,7 @@ export function createInitialCity(params: {
       research: 150,
     },
     research: { Wood: 0, Stone: 0, Iron: 0, Food: 0, Gold: 0 },
-    army: { Ranger: 12, Cityguard: 6 },
+    army: { Ranger: 12, Cityguard: 6, Scout: 2 },
     score: 0,
     lastUpdatedAt: now,
     speedMultiplier: params.speedMultiplier ?? 1,

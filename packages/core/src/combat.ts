@@ -213,7 +213,7 @@ function capLootByCarry(loot: Partial<ResourceBag>, carryCap: number): Partial<R
  * - Mountain favors Magic / Cavalry
  * Mismatched classes fight at 75% strength.
  */
-const DUNGEON_FAVORED_CLASSES: Record<DungeonInstance["type"], UnitClass[]> = {
+export const DUNGEON_FAVORED_CLASSES: Record<DungeonInstance["type"], UnitClass[]> = {
   Forest: ["infantry", "magic"],
   Hill: ["cavalry", "infantry"],
   Mountain: ["magic", "cavalry"],

@@ -6,6 +6,7 @@ import {
   calculateMarchDurationMs,
   createDungeonGarrison,
   createInitialCity,
+  DUNGEON_FAVORED_CLASSES,
   findCitySpawnPoint,
   generateWorldDungeons,
   generateWorldResources,
@@ -15,9 +16,12 @@ import {
   runAITick,
   WORLD_SIZE,
   type AIDifficulty,
+  type BattleReport,
   type ChatMessage,
   type CityState,
+  type MarchMission,
   type MarchOrder,
+  type ScoutIntel,
   type UnitId,
   type WorldSnapshot,
 } from "@roe/core";
@@ -274,9 +278,11 @@ export class WorldEngine {
     targetType: "dungeon" | "city";
     targetId: string;
     units: Partial<Record<UnitId, number>>;
+    mission?: MarchMission;
     nowMs?: number;
   }): { ok: true; march: MarchOrder } | { ok: false; error: string } {
     const now = params.nowMs ?? Date.now();
+    const mission: MarchMission = params.mission ?? "attack";
     applyOfflineProgress(params.city, now);
 
     // Validate units available
@@ -288,12 +294,18 @@ export class WorldEngine {
       if (id === "Cityguard") {
         return { ok: false, error: "Cityguards stay behind to defend the walls." };
       }
+      if (mission === "scout" && id !== "Scout") {
+        return { ok: false, error: "Only Scouts may be sent on scouting missions." };
+      }
       const have = params.city.army[id] ?? 0;
       if (count > have) {
         return { ok: false, error: `Not enough ${id} units (have ${have}).` };
       }
       cleaned[id] = count;
       totalSending += count;
+    }
+    if (mission === "scout" && (cleaned.Scout ?? 0) <= 0) {
+      return { ok: false, error: "You need at least 1 Scout to scout a target." };
     }
     if (totalSending <= 0) {
       return { ok: false, error: "Select at least one unit to send." };
@@ -339,6 +351,7 @@ export class WorldEngine {
       targetId: params.targetId,
       targetName,
       units: cleaned,
+      mission,
       phase: "outbound",
       departedAt: now,
       arrivesAt: now + durationMs,
@@ -465,6 +478,7 @@ export class WorldEngine {
         targetId: march.targetId,
         targetName: march.targetName,
         units: survivingUnits,
+        mission: march.mission,
         phase: "returning",
         loot,
         departedAt: now,
@@ -474,6 +488,137 @@ export class WorldEngine {
       this.db.saveMarch(ret);
       this.broadcast(march.worldId, { type: "march_created", march: ret });
     };
+
+    if (march.mission === "scout") {
+      const scoutsSent = march.units.Scout ?? 0;
+      const makeScoutSummary = (label: string, initial: number, surviving: number, units: Record<string, number>) => {
+        const survivingUnits: Record<string, number> = surviving > 0 ? { Scout: surviving } : {};
+        const losses: Record<string, number> = initial > surviving ? { Scout: initial - surviving } : {};
+        return {
+          label,
+          initialTotal: initial,
+          survivingTotal: surviving,
+          lostTotal: Math.max(0, initial - surviving),
+          initialUnits: { ...units },
+          survivingUnits,
+          losses,
+          effectiveAttack: 0,
+          effectiveDefense: 0,
+        };
+      };
+
+      if (march.targetType === "dungeon") {
+        const dungeon = this.db.getDungeon(march.targetId);
+        if (!dungeon) {
+          spawnReturnMarch(march.units);
+          march.resolved = true;
+          this.db.saveMarch(march);
+          return;
+        }
+        const garrison: Record<string, number> = {};
+        for (const [k, v] of Object.entries(dungeon.garrison)) {
+          if (v && v > 0) garrison[k] = v;
+        }
+        const scoutIntel: ScoutIntel = {
+          garrison,
+          resources: { ...dungeon.loot },
+          dungeonProgress: dungeon.cleared ? 100 : (dungeon.progress ?? 0),
+          favoredClasses: DUNGEON_FAVORED_CLASSES[dungeon.type],
+        };
+        const report: BattleReport = {
+          id: createId("rpt"),
+          worldId: march.worldId,
+          ownerId: march.ownerId,
+          timestamp: now,
+          reportType: "scout",
+          targetType: "dungeon",
+          targetId: dungeon.id,
+          targetName: dungeon.name,
+          attackerCityName: sourceCity.name,
+          outcome: "victory",
+          attacker: makeScoutSummary(sourceCity.name, scoutsSent, scoutsSent, { Scout: scoutsSent }),
+          defender: makeScoutSummary(dungeon.name, 0, 0, {}),
+          loot: {},
+          dungeonProgress: scoutIntel.dungeonProgress,
+          scoutIntel,
+        };
+        spawnReturnMarch({ Scout: scoutsSent });
+        this.db.saveReport(report);
+        march.resolved = true;
+        this.db.saveMarch(march);
+        this.broadcastBattleReport(march.worldId, report);
+        return;
+      }
+
+      const targetCity = this.db.getCity(march.targetId);
+      if (!targetCity) {
+        spawnReturnMarch(march.units);
+        march.resolved = true;
+        this.db.saveMarch(march);
+        return;
+      }
+      applyOfflineProgress(targetCity, now);
+      const defendingScouts = targetCity.army.Scout ?? 0;
+      const defendingGuards = targetCity.army.Cityguard ?? 0;
+      const blockEnabled = Boolean(targetCity.blockScouts);
+      const interceptPower = blockEnabled
+        ? defendingScouts + Math.floor(defendingGuards / 3)
+        : Math.floor(defendingScouts * 0.25);
+      const lostScouts = Math.min(scoutsSent, interceptPower);
+      const survivingScouts = Math.max(0, scoutsSent - lostScouts);
+      const defenderScoutLosses = blockEnabled && defendingScouts > 0
+        ? Math.min(defendingScouts, Math.floor(lostScouts * 0.5))
+        : 0;
+      if (defenderScoutLosses > 0) {
+        targetCity.army.Scout = defendingScouts - defenderScoutLosses;
+        if (targetCity.army.Scout === 0) delete targetCity.army.Scout;
+        targetCity.score = calculateCityScore(targetCity);
+        this.db.saveCity(targetCity);
+      }
+      const garrison: Record<string, number> = {};
+      for (const [k, v] of Object.entries(targetCity.army)) {
+        if (v && v > 0) garrison[k] = v;
+      }
+      const targetRates = calculateCityRates(targetCity);
+      const scoutIntel: ScoutIntel = {
+        garrison,
+        resources: { ...targetCity.resources },
+        buildingCount: targetRates.buildingCount,
+        townHallLevel: targetRates.townHallLevel,
+        score: targetCity.score,
+      };
+      const outcome: "victory" | "defeat" = survivingScouts > 0 ? "victory" : "defeat";
+      const report: BattleReport = {
+        id: createId("rpt"),
+        worldId: march.worldId,
+        ownerId: march.ownerId,
+        defenderOwnerId: targetCity.ownerId,
+        timestamp: now,
+        reportType: "scout",
+        targetType: "city",
+        targetId: targetCity.id,
+        targetName: targetCity.name,
+        attackerCityName: sourceCity.name,
+        outcome,
+        attacker: makeScoutSummary(sourceCity.name, scoutsSent, survivingScouts, { Scout: scoutsSent }),
+        defender: makeScoutSummary(
+          targetCity.name,
+          defendingScouts,
+          defendingScouts - defenderScoutLosses,
+          defendingScouts > 0 ? { Scout: defendingScouts } : {}
+        ),
+        loot: {},
+        scoutIntel: outcome === "victory" ? scoutIntel : undefined,
+      };
+      if (survivingScouts > 0) {
+        spawnReturnMarch({ Scout: survivingScouts });
+      }
+      this.db.saveReport(report);
+      march.resolved = true;
+      this.db.saveMarch(march);
+      this.broadcastBattleReport(march.worldId, report);
+      return;
+    }
 
     if (march.targetType === "dungeon") {
       const dungeon = this.db.getDungeon(march.targetId);

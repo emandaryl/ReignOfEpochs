@@ -335,4 +335,43 @@ describe("Reign of Epochs core simulation", () => {
     expect(r.carryCapacity).toBeGreaterThanOrEqual(0);
     expect(r.dungeonProgress).toBeDefined();
   });
+
+  it("seeds starter scouts, exports favored classes, and keeps world spawns north of the coastal sea", async () => {
+    const {
+      DUNGEON_FAVORED_CLASSES,
+      MAX_LAND_Y,
+      findCitySpawnPoint,
+      generateWorldResources,
+    } = await import("../src/index.js");
+
+    const city = createInitialCity({
+      id: "city-scout",
+      worldId: "w-coast",
+      ownerId: "u1",
+      ownerName: "Alice",
+      name: "Watchkeep",
+      worldX: 50,
+      worldY: 50,
+      nowMs: 1000,
+    });
+    expect(city.army.Scout).toBe(2);
+    expect(DUNGEON_FAVORED_CLASSES.Forest).toContain("infantry");
+    expect(DUNGEON_FAVORED_CLASSES.Hill).toContain("cavalry");
+    expect(DUNGEON_FAVORED_CLASSES.Mountain).toContain("magic");
+
+    const existing: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 12; i++) {
+      const pt = findCitySpawnPoint(existing, `coast-city-${i}`, 12);
+      expect(pt.y).toBeLessThanOrEqual(MAX_LAND_Y);
+      existing.push(pt);
+    }
+    const dungeons = generateWorldDungeons("w-coast", existing);
+    for (const d of dungeons) {
+      expect(d.worldY).toBeLessThanOrEqual(MAX_LAND_Y);
+    }
+    const nodes = generateWorldResources("w-coast", [...existing, ...dungeons.map((d) => ({ x: d.worldX, y: d.worldY }))]);
+    for (const n of nodes) {
+      expect(n.worldY).toBeLessThanOrEqual(MAX_LAND_Y);
+    }
+  });
 });
